@@ -1,0 +1,106 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'desktop_session.dart';
+import 'device.dart';
+import 'stream_settings.dart';
+
+class Session {
+  static const _native = MethodChannel('dev.smremote/session');
+  bool _active = false;
+
+  Future<void> connect(
+    NavigatorState navigator,
+    Device device, {
+    bool viewOnly = false,
+    String appName = 'Desktop',
+  }) async {
+    if (_active) throw StateError('已有连接正在进行');
+    _active = true;
+    DialogRoute<void>? pinRoute;
+    void hidePin() {
+      final route = pinRoute;
+      if (route != null && route.isActive) navigator.removeRoute(route);
+      pinRoute = null;
+    }
+
+    try {
+      final settings = device.streamOverride ?? await StreamSettings.load();
+      final targetApp = appName.trim().isEmpty ? 'Desktop' : appName.trim();
+      if (Platform.isAndroid) {
+        await _native.invokeMethod<void>('connect', {
+          'host': device.host,
+          'port': device.port,
+          'hostName': device.name,
+          'appName': targetApp,
+          ...settings.options,
+          'viewOnly': viewOnly,
+        });
+      } else {
+        await connectDesktop(
+          device.host,
+          (pin) async {
+            hidePin();
+            if (!navigator.mounted) {
+              cancelDesktopPairing();
+              return;
+            }
+            final route = DialogRoute<void>(
+              context: navigator.context,
+              barrierDismissible: false,
+              builder: (context) => PopScope(
+                canPop: false,
+                child: AlertDialog(
+                  title: const Text('配对此设备'),
+                  content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('在 ${device.name} 打开 SM 远程的「本机被控」，选择配对请求，输入以下配对码。'),
+                      const SizedBox(height: 20),
+                      SelectableText(
+                        pin,
+                        style: Theme.of(context).textTheme.headlineLarge
+                            ?.copyWith(letterSpacing: 8),
+                      ),
+                    ],
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () {
+                        cancelDesktopPairing();
+                        hidePin();
+                      },
+                      child: const Text('取消配对'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+            pinRoute = route;
+            unawaited(navigator.push(route));
+          },
+          hidePin: hidePin,
+          port: device.port,
+          width: settings.width,
+          height: settings.height,
+          fps: settings.fps,
+          bitrate: settings.bitrate,
+          playHostAudio: settings.playHostAudio,
+          absoluteMouse: settings.absoluteMouse,
+          viewOnly: viewOnly,
+          appName: targetApp,
+          displayMode: settings.displayMode.cliValue,
+          videoDecoder: settings.videoDecoder.cliValue,
+        );
+      }
+    } on PlatformException catch (error) {
+      throw Exception(error.message ?? '连接失败');
+    } finally {
+      hidePin();
+      _active = false;
+    }
+  }
+}

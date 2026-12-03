@@ -1,0 +1,10 @@
+SM Remote Desktop Session
+
+This helper is a modified build of Moonlight PC 6.2.0 from the Moonlight Game Streaming Project, distributed under the GNU General Public License v3 or later. The complete upstream release source is included in MoonlightSrc-6.2.0.tar.gz. Apply moonlight.patch to the extracted source and copy private_cli.h into app/ to reproduce the SM Remote modifications. The changes integrate the pair and stream launchers with the SM Remote interface and give the helper its own settings and client certificate. See COPYING and the upstream component licenses.
+
+Moonlight source and build prerequisites:
+https://github.com/moonlight-stream/moonlight-qt/tree/de2467e433821664cdd2224aad8c89a625be1ad9
+Windows and macOS dependencies and build recipes:
+https://github.com/moonlight-stream/moonlight-qt-deps/tree/v19
+
+This software uses Qt from The Qt Company and the Qt Project contributors. Qt libraries are dynamically linked. The distribution includes the applicable LGPL and GPL texts. Additional third-party library notices accompany the helper in dependencies/ and upstream/. Redistributors must retain the notices and provide corresponding sources for the particular third-party library builds they ship under copyleft licenses. Platform SDKs, hardware drivers, and operating system components are governed by their respective terms.

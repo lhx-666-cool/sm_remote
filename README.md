@@ -1,0 +1,86 @@
+# SM 远程 (`sm_remote`)
+
+**SM 远程**（`sm_remote`）是一款无需注册账号、无需自建服务器的跨平台局域网远程桌面软件。
+
+> **为什么叫 `sm_remote`？**
+> 本项目基于 **Sunshine** 与 **Moonlight** 两大开源项目进行二次开发与深度整合——**S** 代表 **Sunshine**（负责桌面端被控捕获与推流），**M** 代表 **Moonlight**（负责移动端与桌面端控制与解码）。`sm_remote` 通过同一套统一界面把两者封装在一起，开箱即用。
+
+---
+
+## 核心特性
+
+- **零服务端依赖**：纯局域网直连，基于主机自签名证书固定（Pin）与四位配对码完成授权，无需登录账号。
+- **一体化控制与被控**：
+  - **桌面端（Linux / Windows / macOS）**：同时内置 Moonlight 与 Sunshine，既可控制其他设备，也可一键开启「本机被控」接收控制，支持**开机自启**与**打开应用时自动开启被控**。
+  - **Android 端**：内置 Moonlight 核心，专为触屏优化的远程桌面控制端（仅作控制端，不做被控端）。
+- **设备管理与自动化**：
+  - 支持 mDNS 与局域网子网自动扫描发现 Sunshine 主机，自动识别系统类型并记录 MAC 地址与最近连接时间。
+  - 支持网络唤醒（Wake-on-LAN）、按设备保存独立串流参数覆盖、自定义快速启动应用列表，以及「仅观看模式」。
+- **移动端深度优化的串流体验**：
+  - **多模式半透明/高透软键盘**：完整 PC 键盘（支持 `Fn` 切换 `F1–F12`、`Ctrl/Alt/Shift/Win` 单击黏滞与双击锁定）、独立「中文输入」系统输入法桥接（支持发送剪贴板文本）以及「功能/组合」面板。
+  - **触控与操控**：支持直接触控与触控板模式（单指移动、轻点左键、双击按住/长按拖拽、双指轻点右键、双指滑动滚动与缩放、三指开关键盘），可拖拽悬浮鼠标左右键与滚轮条、屏幕虚拟 Xbox 手柄。
+  - **会话工具栏**：即时调节画面铺满/比例、本地静音、仅观看切换、显示器热键切换（`F1–F13`）、画中画（PiP）、高清截图保存到 `Pictures/SM Remote`，以及实时串流诊断悬浮窗。
+
+---
+
+## 快速上手
+
+1. **开启被控端**：在被控电脑上打开 **SM 远程**，进入「本机被控」点击「开启被控」，记录显示的局域网 IP 与端口（默认 `47989`）。如需长期无人值守，可开启卡片下方的 **「开机自启」** 与 **「打开应用时自动开启被控」**。
+2. **添加设备**：在控制端点击「添加设备」，等待自动扫描发现局域网主机，或手动输入主机 IP / 主机名及端口。
+3. **完成首次配对**：点击「进入桌面」（或「观看模式」）后屏幕会弹出四位配对码，在被控电脑的「本机被控」→「待确认配对请求」中输入对应配对码即可完成授权。
+4. **常用快捷键（桌面端串流窗口）**：
+   - `Ctrl + Alt + Shift + X`：切换全屏 / 窗口
+   - `Ctrl + Alt + Shift + P`：保存当前远程画面截图到「图片 / SM Remote」
+   - `Ctrl + Alt + Shift + Q`：断开连接
+   - `Ctrl + Alt + Shift + F1~F12`：按主机顺序切换显示器
+
+---
+
+## 注意事项
+
+- **显示分辨率与显示器切换**：Sunshine 不会通过标准 GameStream `/serverinfo` 协议向客户端上报物理显示器数量与名称，因此跨主机切换屏幕依赖 Sunshine 内置热键顺序切换；串流分辨率（`720p` / `1080p` / `1440p` / `4K`）与显示器编号互为独立配置。
+- **系统权限**：首次启动本机被控或远程控制时，操作系统可能要求授予屏幕录制（如 Linux PipeWire/Portal、macOS Screen Recording）、辅助功能或虚拟输入设备权限；Windows 需放行本地局域网防火墙访问。
+
+---
+
+## 从源码构建
+
+环境要求：Flutter `3.50` / Dart `3.14` 附近兼容版本。先在项目根目录执行 `flutter pub get`。
+
+### Android
+
+需要 JDK 17/21、Android SDK 37 与 NDK `29.0.14206865`：
+
+```sh
+bash tool/android_prepare.sh
+flutter build apk --release --split-per-abi
+```
+
+构建产物位于 `build/app/outputs/flutter-apk/`（常见真机安装 `app-arm64-v8a-release.apk`，未配置正式签名时默认使用调试签名）。
+
+### 桌面端（Linux / Windows / macOS）
+
+需在对应目标操作系统上安装 Flutter 桌面工具链以及 [Moonlight Qt v6.2.0 原生构建依赖](https://github.com/moonlight-stream/moonlight-qt/blob/v6.2.0/README.md#build-requirements)，然后暂存两套原生运行时组件：
+
+```sh
+python3 tools/desktop_stage.py
+python3 tools/host_stage.py
+flutter build linux   # Windows 用 flutter build windows，macOS 用 flutter build macos
+```
+
+- 每次执行 `flutter clean` 清理 `build/` 后需重新运行两步 `*_stage.py`（若本地已有 `build/*-downloads` 缓存可追加 `--offline`）。
+- Linux 和 Windows 分发时请保留完整输出目录：Linux 运行目录中的 `sm_remote`，Windows 运行 `sm_remote.exe`，macOS 运行完整的 `sm_remote.app`。
+
+---
+
+## 开源许可
+
+本项目以 **GNU General Public License v3.0 (GPLv3)** 协议开源，详见 [LICENSE](LICENSE)。
+
+底层原生流媒体组件来自以下优秀的开源项目：
+- [Sunshine](https://github.com/SunshineStream/Sunshine)
+- [Moonlight Qt](https://github.com/moonlight-stream/moonlight-qt/tree/v6.2.0)
+- [Moonlight Android](https://github.com/moonlight-stream/moonlight-android/tree/b48494cb96bff23d8886c4775cc4f39a1075495d)
+- [Moonlight Common C](https://github.com/moonlight-stream/moonlight-common-c)
+
+二次分发时请保留上游许可声明，并按 GPLv3 协议要求附带对应源码与补丁说明。

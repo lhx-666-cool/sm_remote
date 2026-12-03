@@ -1,0 +1,14 @@
+{
+  "tag": "v2026.914.233613",
+  "commit": "63d35f702ee9e362e43263742981836ec0710384",
+  "source_sha256": "2564df7ee9c1ac1d617e30b406ec0ed7d358cbba485cfb013956bdab528dae5f",
+  "release_api": "https://api.github.com/repos/SunshineStream/Sunshine/releases/388807049",
+  "assets": {
+    "linux-x64": ["Sunshine_2026.914.233613_x86_64.AppImage", 564600884, "6f80297a853bcf8cda114ff131b5c0a8c9a4d96a2a9c3dee1f04c39c54206846"],
+    "linux-arm64": ["Sunshine_2026.914.233613_aarch64.AppImage", 564600944, "d352134d9e6161ac1e3d7d1699fb0e5eff0a3460eee4d5cc131d52b04cb91152"],
+    "windows-x64": ["Sunshine-Windows-AMD64-lite.zip", 564601227, "233008e46f4c0e501a586cbfd6c4fd4a4c0d414a0b5fc7f13c070eb92ec3824b"],
+    "windows-arm64": ["Sunshine-Windows-ARM64-lite.zip", 564601086, "5042736897b2078e3af55f8b2bf8604bf0cd0ceb9d54ada251c4f1c7e352ba24"],
+    "macos-x64": ["Sunshine-macOS-x86_64.dmg", 564600993, "764b11674babac0cd838c2883359207a481c462f355ccbfd1ec91f6d44672101"],
+    "macos-arm64": ["Sunshine-macOS-arm64.dmg", 564601037, "795f03a389c5726f9a7b15f501dc1ddf204b442cae565859ac83aae027a9e07c"]
+  }
+}

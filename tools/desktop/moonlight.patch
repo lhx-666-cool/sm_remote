@@ -1,0 +1,543 @@
+--- a/app/backend/computermanager.cpp
++++ b/app/backend/computermanager.cpp
+@@ -622,7 +622,13 @@ private:
+                break;
+            }
+         } catch (const GfeHttpResponseException& e) {
+-            emit pairingCompleted(m_Computer, tr("GeForce Experience returned error: %1").arg(e.toQString()));
++            if (e.getStatusCode() == 401) {
++                emit pairingCompleted(m_Computer, tr("%1 rejected pairing. Confirm the PIN on this host. If an old client entry remains in Sunshine, remove it and try again. %2")
++                    .arg(m_Computer->name, e.toQString()));
++            }
++            else {
++                emit pairingCompleted(m_Computer, tr("Host returned error: %1").arg(e.toQString()));
++            }
+         } catch (const QtNetworkReplyException& e) {
+             emit pairingCompleted(m_Computer, e.toQString());
+         }
+--- a/app/backend/nvcomputer.cpp
++++ b/app/backend/nvcomputer.cpp
+@@ -201,8 +201,8 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
+     // some assumptions about Nvidia hardware that don't apply to Sunshine hosts.
+     this->isNvidiaServerSoftware = NvHTTP::getXmlString(serverInfo, "state").contains("MJOLNIR");
+ 
+-    this->pairState = NvHTTP::getXmlString(serverInfo, "PairStatus") == "1" ?
+-                PS_PAIRED : PS_NOT_PAIRED;
++    this->pairState = http.isServerInfoAuthenticated() && NvHTTP::getXmlString(serverInfo, "PairStatus") == "1" ?
++                      PS_PAIRED : PS_NOT_PAIRED;
+     this->currentGameId = NvHTTP::getCurrentGame(serverInfo);
+     this->appVersion = NvHTTP::getXmlString(serverInfo, "appversion");
+     this->gfeVersion = NvHTTP::getXmlString(serverInfo, "GfeVersion");
+--- a/app/backend/nvhttp.cpp
++++ b/app/backend/nvhttp.cpp
+@@ -134,6 +134,7 @@ QString
+ NvHTTP::getServerInfo(NvLogLevel logLevel, bool fastFail)
+ {
+     QString serverInfo;
++    m_ServerInfoAuthenticated = false;
+ 
+     // Check if we have a pinned cert and HTTPS port for this host yet
+     if (!m_ServerCert.isNull() && httpsPort() != 0)
+@@ -149,12 +150,13 @@ NvHTTP::getServerInfo(NvLogLevel logLevel, bool fastFail)
+                                                 logLevel);
+             // Throws if the request failed
+             verifyResponseStatus(serverInfo);
++            m_ServerInfoAuthenticated = true;
+         }
+         catch (const GfeHttpResponseException& e)
+         {
+             if (e.getStatusCode() == 401)
+             {
+-                // Certificate validation error, fallback to HTTP
++                // Only use this response for discovery, never as evidence of pairing.
+                 serverInfo = openConnectionToString(m_BaseUrlHttp,
+                                                     "serverinfo",
+                                                     nullptr,
+@@ -552,12 +554,17 @@ NvHTTP::openConnection(QUrl baseUrl,
+         }
+ 
+         if (reply->error() == QNetworkReply::SslHandshakeFailedError) {
+-            // This will trigger falling back to HTTP for the serverinfo query
+-            // then pairing again to get the updated certificate.
++            // Allow serverinfo discovery to request a fresh PIN pairing.
+             GfeHttpResponseException exception(401, "Server certificate mismatch");
+             delete reply;
+             throw exception;
+         }
++        else if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 401) {
++            // Treat an HTTP 401 like an XML 401, while retaining TLS verification.
++            GfeHttpResponseException exception(401, "Host rejected client authorization");
++            delete reply;
++            throw exception;
++        }
+         else if (reply->error() == QNetworkReply::OperationCanceledError) {
+             QtNetworkReplyException exception(QNetworkReply::TimeoutError, "Request timed out");
+             delete reply;
+--- a/app/backend/nvhttp.h
++++ b/app/backend/nvhttp.h
+@@ -119,6 +119,7 @@ public:
+ 
+     QString
+     getServerInfo(NvLogLevel logLevel, bool fastFail = false);
++    bool isServerInfoAuthenticated() const { return m_ServerInfoAuthenticated; }
+ 
+     static
+     void
+@@ -199,4 +200,5 @@ private:
+     QNetworkAccessManager* m_Nam;
+     QSslCertificate m_ServerCert;
+     bool m_UseTrueUid;
++    bool m_ServerInfoAuthenticated = false;
+ };
+--- a/app/cli/commandlineparser.cpp
++++ b/app/cli/commandlineparser.cpp
+@@ -354,6 +354,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
+     parser.addChoiceOption("audio-config", "audio config", m_AudioConfigMap.keys());
+     parser.addToggleOption("multi-controller", "multiple controller support");
+     parser.addToggleOption("quit-after", "quit app after session");
++    parser.addFlagOption("view-only", "block input to the host and keep local shortcuts");
+     parser.addToggleOption("absolute-mouse", "remote desktop optimized mouse control");
+     parser.addToggleOption("mouse-buttons-swap", "left and right mouse buttons swap");
+     parser.addToggleOption("touchscreen-trackpad", "touchscreen in trackpad mode");
+@@ -521,6 +522,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
+         parser.showError("App not provided");
+     }
+     m_AppName = parser.positionalArguments().at(2);
++    m_ViewOnly = parser.isSet("view-only");
+ }
+ 
+ QString StreamCommandLineParser::getHost() const
+--- a/app/cli/commandlineparser.h
++++ b/app/cli/commandlineparser.h
+@@ -63,10 +63,12 @@ public:
+ 
+     QString getHost() const;
+     QString getAppName() const;
++    bool isViewOnly() const { return m_ViewOnly; }
+ 
+ private:
+     QString m_Host;
+     QString m_AppName;
++    bool m_ViewOnly = false;
+     QMap<QString, StreamingPreferences::WindowMode> m_WindowModeMap;
+     QMap<QString, StreamingPreferences::AudioConfig> m_AudioConfigMap;
+     QMap<QString, StreamingPreferences::VideoCodecConfig> m_VideoCodecMap;
+--- a/app/cli/pair.cpp
++++ b/app/cli/pair.cpp
+@@ -76,9 +76,9 @@ public:
+         case Event::ComputerFound:
+             if (m_State == StateSeekComputer) {
+                 if (event.computer->pairState == NvComputer::PS_PAIRED) {
+-                    m_State = StateFailure;
+-                    QString msg = QObject::tr("%1 is already paired").arg(event.computer->name);
+-                    emit q->failed(msg);
++                    // The private pair command also checks readiness before streaming.
++                    m_State = StateComplete;
++                    emit q->success();
+                 }
+                 else {
+                     Q_ASSERT(!m_PredefinedPin.isEmpty());
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -54,6 +54,7 @@
+ #include "streaming/session.h"
+ #include "settings/streamingpreferences.h"
+ #include "gui/sdlgamepadkeynavigation.h"
++#include "private_cli.h"
+ 
+ #if defined(Q_OS_WIN32)
+ #define IS_UNSPECIFIED_HANDLE(x) ((x) == INVALID_HANDLE_VALUE || (x) == NULL)
+@@ -428,9 +429,9 @@ int main(int argc, char *argv[])
+     // Set these here to allow us to use the default QSettings constructor.
+     // These also ensure that our cache directory is named correctly. As such,
+     // it is critical that these be called before Path::initialize().
+-    QCoreApplication::setOrganizationName("Moonlight Game Streaming Project");
+-    QCoreApplication::setOrganizationDomain("moonlight-stream.com");
+-    QCoreApplication::setApplicationName("Moonlight");
++    QCoreApplication::setOrganizationName("SM Remote");
++    QCoreApplication::setOrganizationDomain("dev.smremote");
++    QCoreApplication::setApplicationName("DesktopSession");
+ 
+     if (QFile(QDir::currentPath() + "/portable.dat").exists()) {
+         QSettings::setDefaultFormat(QSettings::IniFormat);
+@@ -983,64 +984,9 @@ int main(int argc, char *argv[])
+         qputenv("QT_QUICK_CONTROLS_MATERIAL_PRIMARY", "#3F51B5");
+     }
+ 
+-    QQmlApplicationEngine engine;
+-    QString initialView;
+-    bool hasGUI = true;
+-
+-    switch (commandLineParserResult) {
+-    case GlobalCommandLineParser::NormalStartRequested:
+-        initialView = "qrc:/gui/PcView.qml";
+-        break;
+-    case GlobalCommandLineParser::StreamRequested:
+-        {
+-            initialView = "qrc:/gui/CliStartStreamSegue.qml";
+-            StreamingPreferences* preferences = StreamingPreferences::get();
+-            StreamCommandLineParser streamParser;
+-            streamParser.parse(app.arguments(), preferences);
+-            QString host    = streamParser.getHost();
+-            QString appName = streamParser.getAppName();
+-            auto launcher   = new CliStartStream::Launcher(host, appName, preferences, &app);
+-            engine.rootContext()->setContextProperty("launcher", launcher);
+-            break;
+-        }
+-    case GlobalCommandLineParser::QuitRequested:
+-        {
+-            initialView = "qrc:/gui/CliQuitStreamSegue.qml";
+-            QuitCommandLineParser quitParser;
+-            quitParser.parse(app.arguments());
+-            auto launcher = new CliQuitStream::Launcher(quitParser.getHost(), &app);
+-            engine.rootContext()->setContextProperty("launcher", launcher);
+-            break;
+-        }
+-    case GlobalCommandLineParser::PairRequested:
+-        {
+-            initialView = "qrc:/gui/CliPair.qml";
+-            PairCommandLineParser pairParser;
+-            pairParser.parse(app.arguments());
+-            auto launcher = new CliPair::Launcher(pairParser.getHost(), pairParser.getPredefinedPin(), &app);
+-            engine.rootContext()->setContextProperty("launcher", launcher);
+-            break;
+-        }
+-    case GlobalCommandLineParser::ListRequested:
+-        {
+-            ListCommandLineParser listParser;
+-            listParser.parse(app.arguments());
+-            auto launcher = new CliListApps::Launcher(listParser.getHost(), listParser, &app);
+-            launcher->execute(new ComputerManager(StreamingPreferences::get()));
+-            hasGUI = false;
+-            break;
+-        }
+-    }
+-
+-    if (hasGUI) {
+-        engine.rootContext()->setContextProperty("initialView", initialView);
+-        engine.rootContext()->setContextProperty("runConfigChecks", commandLineParserResult == GlobalCommandLineParser::NormalStartRequested);
+-
+-        // Load the main.qml file
+-        engine.load(QUrl(QStringLiteral("qrc:/gui/main.qml")));
+-        if (engine.rootObjects().isEmpty())
+-            return -1;
+-    }
++    ComputerManager computers(StreamingPreferences::get());
++    QQuickWindow placementWindow;
++    PrivateCli::start(app, commandLineParserResult, computers, placementWindow);
+ 
+     int err = app.exec();
+ 
+--- a/app/streaming/input/input.cpp
++++ b/app/streaming/input/input.cpp
+@@ -135,6 +135,11 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
+     m_SpecialKeyCombos[KeyComboToggleKeyboardGrab].scanCode = SDL_SCANCODE_K;
+     m_SpecialKeyCombos[KeyComboToggleKeyboardGrab].enabled = WMUtils::isRunningDesktopEnvironment();
+ 
++    m_SpecialKeyCombos[KeyComboScreenshot].keyCombo = KeyComboScreenshot;
++    m_SpecialKeyCombos[KeyComboScreenshot].keyCode = SDLK_p;
++    m_SpecialKeyCombos[KeyComboScreenshot].scanCode = SDL_SCANCODE_P;
++    m_SpecialKeyCombos[KeyComboScreenshot].enabled = true;
++
+     m_OldIgnoreDevices = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
+     m_OldIgnoreDevicesExcept = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT);
+ 
+@@ -352,6 +357,10 @@ bool SdlInputHandler::isSystemKeyCaptureActive()
+ 
+ void SdlInputHandler::setCaptureActive(bool active)
+ {
++    if (active && !LiIsInputStreamEnabled()) {
++        return;
++    }
++
+     if (active) {
+         // If we're in relative mode, try to activate SDL's relative mouse mode
+         if (m_AbsoluteMouseMode || SDL_SetRelativeMouseMode(SDL_TRUE) < 0) {
+--- a/app/streaming/input/input.h
++++ b/app/streaming/input/input.h
+@@ -168,6 +168,7 @@ private:
+         KeyComboTogglePointerRegionLock,
+         KeyComboQuitAndExit,
+         KeyComboToggleKeyboardGrab,
++        KeyComboScreenshot,
+         KeyComboMax
+     };
+ 
+--- a/app/streaming/input/keyboard.cpp
++++ b/app/streaming/input/keyboard.cpp
+@@ -177,6 +177,12 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
+         updateKeyboardGrabState();
+         break;
+ 
++    case KeyComboScreenshot:
++#ifdef HAVE_FFMPEG
++        requestDesktopScreenshot();
++#endif
++        break;
++
+     default:
+         Q_UNREACHABLE();
+     }
+--- a/app/streaming/session.cpp
++++ b/app/streaming/session.cpp
+@@ -1616,11 +1616,13 @@ bool Session::startConnectionAsync()
+                       m_App.id, &m_StreamConfig,
+                       enableGameOptimizations,
+                       m_Preferences->playAudioOnHost,
+-                      m_InputHandler->getAttachedGamepadMask(),
++                      LiIsInputStreamEnabled() ? m_InputHandler->getAttachedGamepadMask() : 0,
+                       !m_Preferences->multiController,
+                       rtspSessionUrl);
+     } catch (const GfeHttpResponseException& e) {
+-        emit displayLaunchError(tr("Host returned error: %1").arg(e.toQString()));
++        emit displayLaunchError(e.getStatusCode() == 401 ?
++            tr("%1 rejected this client's pairing. Remove the old client in Sunshine and pair again. %2")
++                .arg(m_Computer->name, e.toQString()) : tr("Host returned error: %1").arg(e.toQString()));
+         return false;
+     } catch (const QtNetworkReplyException& e) {
+         emit displayLaunchError(e.toQString());
+@@ -1838,15 +1840,12 @@ void Session::exec()
+ #endif
+     }
+ 
+-    // We use only the computer name on macOS to match Apple conventions where the
+-    // app name is featured in the menu bar and the document name is in the title bar.
+-#ifdef Q_OS_DARWIN
+-    std::string windowName = QString(m_Computer->name).toStdString();
+-#else
+-    std::string windowName = QString(m_Computer->name + " - Moonlight").toStdString();
+-#endif
++    const QString baseTitle = LiIsInputStreamEnabled() ? tr("%1 - SM Remote").arg(m_Computer->name) :
++                                                        tr("%1 - SM Remote (View only)").arg(m_Computer->name);
++    const QString shortcuts = tr("Ctrl+Alt+Shift: P Screenshot, X Fullscreen, Q Disconnect");
++    const auto windowName = (baseTitle + " | " + shortcuts).toUtf8();
+ 
+-    m_Window = SDL_CreateWindow(windowName.c_str(),
++    m_Window = SDL_CreateWindow(windowName.constData(),
+                                 x,
+                                 y,
+                                 width,
+@@ -1857,7 +1856,7 @@ void Session::exec()
+                     "SDL_CreateWindow() failed with platform flags: %s",
+                     SDL_GetError());
+ 
+-        m_Window = SDL_CreateWindow(windowName.c_str(),
++        m_Window = SDL_CreateWindow(windowName.constData(),
+                                     x,
+                                     y,
+                                     width,
+@@ -1867,6 +1866,7 @@ void Session::exec()
+             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                          "SDL_CreateWindow() failed: %s",
+                          SDL_GetError());
++            emit displayLaunchError(QString::fromUtf8(SDL_GetError()));
+ 
+             delete m_InputHandler;
+             m_InputHandler = nullptr;
+@@ -2008,6 +2008,13 @@ void Session::exec()
+                     m_VideoDecoder->renderFrameOnMainThread();
+                 }
+                 break;
++            case SDL_CODE_SCREENSHOT_RESULT: {
++                const QString status = event.user.data1 ? tr("Screenshot saved to Pictures/SM Remote") :
++                                                         tr("Could not save screenshot");
++                const auto title = (baseTitle + " | " + status + " | " + shortcuts).toUtf8();
++                SDL_SetWindowTitle(m_Window, title.constData());
++                break;
++            }
+             case SDL_CODE_FLUSH_WINDOW_EVENT_BARRIER:
+                 m_FlushingWindowEventsRef--;
+                 break;
+--- a/app/streaming/video/decoder.h
++++ b/app/streaming/video/decoder.h
+@@ -5,6 +5,11 @@
+ #include "settings/streamingpreferences.h"
+ 
+ #define SDL_CODE_FRAME_READY 0
++#define SDL_CODE_SCREENSHOT_RESULT 1
++
++#ifdef HAVE_FFMPEG
++void requestDesktopScreenshot();
++#endif
+ 
+ #define MAX_SLICES 4
+ 
+--- a/app/streaming/video/ffmpeg-renderers/pacer/pacer.cpp
++++ b/app/streaming/video/ffmpeg-renderers/pacer/pacer.cpp
+@@ -1,3 +1,11 @@
++#include <QDateTime>
++#include <QDir>
++#include <QImage>
++#include <QSaveFile>
++#include <QStandardPaths>
++#include <QThreadPool>
++#include <atomic>
++
+ #include "pacer.h"
+ #include "streaming/streamutils.h"
+ 
+@@ -13,6 +21,86 @@
+ 
+ #include <SDL_syswm.h>
+ 
++extern "C" {
++#include <libavutil/hwcontext.h>
++#include <libswscale/swscale.h>
++}
++
++namespace {
++enum class ScreenshotState { Idle, Requested, Saving };
++std::atomic<ScreenshotState> screenshotState{ScreenshotState::Idle};
++
++void reportScreenshotResult(bool success)
++{
++    SDL_Event result{};
++    result.type = SDL_USEREVENT;
++    result.user.code = SDL_CODE_SCREENSHOT_RESULT;
++    result.user.data1 = success ? &screenshotState : nullptr;
++    SDL_PushEvent(&result);
++    screenshotState.store(ScreenshotState::Idle, std::memory_order_relaxed);
++}
++
++QImage captureFrame(AVFrame* frame)
++{
++    AVFrame* downloaded = nullptr;
++    if (frame->hw_frames_ctx) {
++        downloaded = av_frame_alloc();
++        if (!downloaded || av_hwframe_transfer_data(downloaded, frame, 0) < 0) {
++            av_frame_free(&downloaded);
++            return {};
++        }
++    }
++
++    const AVFrame* source = downloaded ? downloaded : frame;
++    const auto format = static_cast<AVPixelFormat>(source->format);
++    QImage image(frame->width, frame->height, QImage::Format_RGB888);
++    SwsContext* scaler = image.isNull() ? nullptr : sws_getContext(
++        frame->width, frame->height, format, image.width(), image.height(), AV_PIX_FMT_RGB24,
++        SWS_BILINEAR, nullptr, nullptr, nullptr);
++    if (scaler) {
++        int colorSpace = SWS_CS_DEFAULT;
++        switch (frame->colorspace) {
++        case AVCOL_SPC_BT709: colorSpace = SWS_CS_ITU709; break;
++        case AVCOL_SPC_BT2020_NCL: colorSpace = SWS_CS_BT2020; break;
++        default: break;
++        }
++        const int* coefficients = sws_getCoefficients(colorSpace);
++        sws_setColorspaceDetails(scaler, coefficients, frame->color_range == AVCOL_RANGE_JPEG,
++                                 coefficients, 1, 0, 1 << 16, 1 << 16);
++        uint8_t* data[4] = {image.bits()};
++        int strides[4] = {static_cast<int>(image.bytesPerLine())};
++        if (sws_scale(scaler, source->data, source->linesize, 0, image.height(), data, strides) != image.height()) {
++            image = {};
++        }
++        sws_freeContext(scaler);
++    }
++    else {
++        image = {};
++    }
++    av_frame_free(&downloaded);
++    return image;
++}
++
++void saveScreenshot(QImage image)
++{
++    QDir directory(QStandardPaths::writableLocation(QStandardPaths::PicturesLocation));
++    if (!directory.mkpath("SM Remote")) {
++        reportScreenshotResult(false);
++        return;
++    }
++    QString filename = QStringLiteral("SM-Remote-%1.png").arg(
++        QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz"));
++    QSaveFile file(directory.filePath("SM Remote/" + filename));
++    reportScreenshotResult(file.open(QIODevice::WriteOnly) && image.save(&file, "PNG") && file.commit());
++}
++} // namespace
++
++void requestDesktopScreenshot()
++{
++    auto expected = ScreenshotState::Idle;
++    screenshotState.compare_exchange_strong(expected, ScreenshotState::Requested, std::memory_order_relaxed);
++}
++
+ // Limit the number of queued frames to prevent excessive memory consumption
+ // if the V-Sync source or renderer is blocked for a while. It's important
+ // that the sum of all queued frames between both pacing and rendering queues
+@@ -342,6 +430,20 @@ void Pacer::renderFrame(AVFrame* frame)
+     m_VideoStats->totalRenderTimeUs += (afterRender - beforeRender);
+     m_VideoStats->renderedFrames++;
+ 
++    auto requested = ScreenshotState::Requested;
++    if (screenshotState.load(std::memory_order_relaxed) == requested &&
++        screenshotState.compare_exchange_strong(requested, ScreenshotState::Saving, std::memory_order_relaxed)) {
++        // Read back while the render thread owns the frame. Compress and write
++        // the independent RGB image on a worker without retaining a GPU buffer.
++        auto image = captureFrame(frame);
++        if (image.isNull()) {
++            reportScreenshotResult(false);
++        }
++        else {
++            QThreadPool::globalInstance()->start([image] { saveScreenshot(image); });
++        }
++    }
++
+     // Wait until after next frame to free this one to ensure the GPU
+     // doesn't stall or read garbage if the backing buffer gets returned
+     // to the pool and the decoder tries to write a new frame into it
+--- a/moonlight-common-c/moonlight-common-c/src/InputStream.c
++++ b/moonlight-common-c/moonlight-common-c/src/InputStream.c
+@@ -3,6 +3,7 @@
+ static SOCKET inputSock = INVALID_SOCKET;
+ static unsigned char currentAesIv[16];
+ static bool initialized;
++static bool inputStreamEnabled = true;
+ static bool encryptedControlStream;
+ static bool needsBatchedScroll;
+ static int batchedScrollDelta;
+@@ -647,6 +648,14 @@ static int sendEnableHaptics(void) {
+     return err;
+ }
+ 
++void LiSetInputStreamEnabled(bool enabled) {
++    inputStreamEnabled = enabled;
++}
++
++bool LiIsInputStreamEnabled(void) {
++    return inputStreamEnabled;
++}
++
+ // Begin the input stream
+ int startInputStream(void) {
+     int err;
+@@ -671,11 +680,13 @@ int startInputStream(void) {
+         return err;
+     }
+ 
+-    // Allow input packets to be queued now
+-    initialized = true;
+-
+-    // GFE will not send haptics events without this magic packet first
+-    sendEnableHaptics();
++    // Keep the channel lifecycle intact for view-only sessions but leave every
++    // LiSend* event producer disabled, including startup cursor movement.
++    initialized = inputStreamEnabled;
++    if (initialized) {
++        // GFE will not send haptics events without this magic packet first
++        sendEnableHaptics();
++    }
+ 
+     return err;
+ }
+--- a/moonlight-common-c/moonlight-common-c/src/Limelight.h
++++ b/moonlight-common-c/moonlight-common-c/src/Limelight.h
+@@ -559,6 +559,10 @@ void LiStopConnection(void);
+ // so it is not safe to start another connection before the first LiStartConnection() call returns.
+ void LiInterruptConnection(void);
+ 
++// Configure input before LiStartConnection(). Do not change it during a session.
++void LiSetInputStreamEnabled(bool enabled);
++bool LiIsInputStreamEnabled(void);
++
+ // Use to get a user-visible string to display initialization progress
+ // from the integer passed to the ConnListenerStageXXX callbacks
+ const char* LiGetStageName(int stage);

@@ -1,0 +1,205 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' show AppExitResponse;
+
+import 'package:material_ui/material_ui.dart';
+
+import 'app_theme.dart';
+import 'device.dart';
+import 'device_ui.dart';
+import 'host_runtime.dart';
+import 'host_settings.dart';
+import 'host_ui.dart';
+import 'session.dart';
+import 'stream_settings.dart';
+
+void main([List<String> args = const []]) =>
+    runApp(MainApp(autostart: args.contains('--autostart')));
+
+class MainApp extends StatelessWidget {
+  const MainApp({this.autostart = false, super.key});
+
+  final bool autostart;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'SM 远程',
+      debugShowCheckedModeBanner: false,
+      locale: const Locale('zh', 'CN'),
+      supportedLocales: const [Locale('zh', 'CN')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: AppColors.accent),
+        fontFamilyFallback: const [
+          'PingFang SC',
+          'Microsoft YaHei',
+          'Noto Sans CJK SC',
+          'sans-serif',
+        ],
+      ),
+      home: _Library(autostart: autostart),
+    );
+  }
+}
+
+class _Library extends StatefulWidget {
+  const _Library({required this.autostart});
+
+  final bool autostart;
+
+  @override
+  State<_Library> createState() => _LibraryState();
+}
+
+class _LibraryState extends State<_Library> {
+  final _store = DeviceStore();
+  final _session = Session();
+  final _host = Platform.isLinux || Platform.isWindows || Platform.isMacOS
+      ? HostRuntime()
+      : null;
+  List<Device>? _devices;
+  Object? _loadError;
+  Future<void> _saveQueue = Future.value();
+  AppLifecycleListener? _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    final host = _host;
+    if (host != null) {
+      _lifecycle = AppLifecycleListener(
+        onExitRequested: () async {
+          try {
+            await host.stop();
+            return AppExitResponse.exit;
+          } catch (_) {
+            return AppExitResponse.cancel;
+          }
+        },
+      );
+      unawaited(_maybeAutoStartHost(host));
+    }
+    _load();
+  }
+
+  Future<void> _maybeAutoStartHost(HostRuntime host) async {
+    final settings = await HostSettings.load();
+    if (!mounted) return;
+    if (widget.autostart || settings.autoStartHost) {
+      unawaited(host.start().catchError((_) {}));
+    }
+  }
+
+  @override
+  void dispose() {
+    _lifecycle?.dispose();
+    _host?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openSettings() async {
+    try {
+      final settings = await StreamSettings.load();
+      if (!mounted) return;
+      await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => StreamSettingsDialog(initial: settings),
+      );
+      if (mounted) setState(() {});
+    } on Exception {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('暂时无法读取串流设置')));
+      }
+    }
+  }
+
+  Future<void> _load() async {
+    try {
+      final devices = await _store.load();
+      if (mounted) {
+        setState(() {
+          _devices = devices;
+          _loadError = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _loadError = error);
+    }
+  }
+
+  Future<void> _mutateDevices(
+    List<Device> Function(List<Device> current) transform,
+  ) {
+    final task = _saveQueue.then((_) async {
+      final current = _devices ?? const <Device>[];
+      final next = transform(current);
+      await _store.save(next);
+      if (mounted) setState(() => _devices = next);
+    });
+    _saveQueue = task.catchError((_) {});
+    return task;
+  }
+
+  Future<void> _updateDevice(Device updated, {String? previousKey}) async {
+    final key = previousKey ?? updated.targetKey;
+    await _mutateDevices((current) {
+      if (key != updated.targetKey &&
+          current.any((d) => d.targetKey == updated.targetKey)) {
+        throw const FormatException('目标地址与端口已存在');
+      }
+      return [for (final d in current) d.targetKey == key ? updated : d];
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final devices = _devices;
+    if (devices == null) {
+      return Scaffold(
+        body: Center(
+          child: _loadError == null
+              ? const CircularProgressIndicator()
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('暂时无法读取本机设备列表'),
+                    TextButton(onPressed: _load, child: const Text('重试')),
+                  ],
+                ),
+        ),
+      );
+    }
+    return DeviceHome(
+      devices: devices,
+      onAdd: (device) => _mutateDevices((current) {
+        if (current.any((d) => d.targetKey == device.targetKey)) {
+          throw const FormatException('该设备已添加');
+        }
+        return [...current, device];
+      }),
+      onUpdate: _updateDevice,
+      onRemove: (device) => _mutateDevices(
+        (current) =>
+            current.where((d) => d.targetKey != device.targetKey).toList(),
+      ),
+      onConnect: (device) => _session.connect(Navigator.of(context), device),
+      onLaunchApp: (device, appName) =>
+          _session.connect(Navigator.of(context), device, appName: appName),
+      onView: (device) =>
+          _session.connect(Navigator.of(context), device, viewOnly: true),
+      onSettings: _openSettings,
+      hostStatus: _host,
+      hostEnabled: () => _host?.running ?? false,
+      onHost: switch (_host) {
+        final HostRuntime host => () => Navigator.of(context).push<void>(
+          MaterialPageRoute(builder: (_) => HostPage(runtime: host)),
+        ),
+        null => null,
+      },
+    );
+  }
+}

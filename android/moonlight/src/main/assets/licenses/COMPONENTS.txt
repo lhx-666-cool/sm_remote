@@ -1,0 +1,39 @@
+SM 远程 — Android streaming component notices
+
+Moonlight Android v12.2 and moonlight-common-c are distributed under the GNU
+General Public License version 3. See Moonlight-GPL-3.0.txt. Moonlight Android
+is the work of Cameron Gutman, Diego Waxemberg, Aaron Neyer, Andrew Hennessy
+and other Moonlight contributors. These programs come without warranty.
+
+https://github.com/moonlight-stream/moonlight-android/tree/b48494cb96bff23d8886c4775cc4f39a1075495d
+https://github.com/moonlight-stream/moonlight-common-c/tree/874ac9548f1bd6f095ef2b435c42cdde460e7821
+
+The SM 远程 Android integration (2026) builds Moonlight's non-root sources as
+an embedded library, adds a direct PIN and session UI, forwards session results,
+retains host certificate pins, and removes external troubleshooting and launcher
+integration from the streaming path. Source modifications and build instructions
+are in the accompanying project, including android/, tool/android_prepare.sh,
+and tool/android_moonlight.patch. Redistributors of the combined APK must also
+provide its complete corresponding source according to the GNU GPL.
+
+ENet, nanors and ShieldControllerExtensions use the MIT license. See ENet.txt,
+nanors.txt and ShieldControllerExtensions.txt. These inputs are identified by
+Moonlight's recursive gitlinks and the ShieldControllerExtensions 1.0.1 commit.
+https://github.com/cgutman/enet/tree/aca87840b57f045a1f7f9299e4b1b9b8e2a5e2f1
+https://github.com/sleepybishop/nanors/tree/b1e3c22ca0cdc0bb83e3cd6ed1a2fc77869ed99a
+https://github.com/cgutman/ShieldControllerExtensions/tree/48356a2263839949fdfdf0795b3d8cc38edeef9b
+
+Moonlight's pinned native archives include OpenSSL 4.0.2 (The OpenSSL Project
+Authors, Apache License 2.0) and Opus 1.6.1 (BSD license and patent grants).
+See OpenSSL.txt and Opus.txt. Sources and archive build scripts:
+https://github.com/cgutman/moonlight-mobile-deps/tree/419349aa689e8749a9fb91a22dc45531ddd3df45
+https://github.com/openssl/openssl/tree/f089acdf4bc7ba94a79f4bf6eb7362c3e7d14aa9
+https://github.com/xiph/opus/tree/22244de5a79bd1d6d623c32e72bf1954b56235be
+
+The Bouncy Castle cryptography components use the Bouncy Castle licence.
+See BouncyCastle.txt. JCodec uses the BSD license in JCodec.txt. JmDNS uses
+Apache License 2.0 (JmDNS-LICENSE.txt and JmDNS-NOTICE.txt). SLF4J uses the
+MIT license (SLF4J.txt). OkHttp and Okio are copyright Square, Inc. and other
+contributors, under Apache License 2.0. Kotlin, AndroidX and the Android core
+library desugaring components also include their own notices. See the packaged
+META-INF notices and dependency sources for attribution.

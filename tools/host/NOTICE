@@ -1,0 +1,22 @@
+Sunshine v2026.914.233613 (commit 63d35f702ee9e362e43263742981836ec0710384)
+Copyright Sunshine contributors. Distributed under the GNU GPL version 3.
+
+Release and prebuilt packages:
+https://github.com/SunshineStream/Sunshine/releases/tag/v2026.914.233613
+See pins.json for the release API record, selected assets and SHA-256 digests.
+SM Remote redistributes files from these official packages without changing the
+Sunshine binaries. The SM Remote process supervisors are separate executables.
+
+An upstream source snapshot and its LICENSE accompany this distribution.
+For the source with the separately versioned upstream build dependencies, use:
+  git clone --branch v2026.914.233613 --recurse-submodules https://github.com/SunshineStream/Sunshine.git
+See source-submodules.txt, .gitmodules, CMake files, lockfiles and .github/workflows
+for upstream dependency provenance, licenses and build recipes. The Linux package's
+included dependency notices accompany the Linux binary in upstream-linux/.
+
+Hosting requires the operating system's display, graphics, audio and input
+services. On Linux, permit screen capture through your desktop's portal or
+supported capture backend and configure device access for input as needed.
+On macOS, grant Screen & System Audio Recording and Accessibility permissions
+when requested. Native system audio capture requires macOS 14 or newer.
+On Windows, approve local-network access in the firewall when prompted.

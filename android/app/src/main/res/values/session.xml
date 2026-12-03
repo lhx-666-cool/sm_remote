@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="session_connecting">正在连接主机…</string>
+    <string name="session_pair_instructions">在被控电脑的 SM 远程中打开「本机被控」，输入配对码。</string>
+    <string name="session_finding_app">正在打开远程桌面…</string>
+</resources>
