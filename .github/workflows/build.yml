@@ -5,7 +5,6 @@ on:
     branches: [main, master]
     tags: ['v*']
   pull_request:
-  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -34,6 +33,7 @@ jobs:
   android:
     name: Build Android (Release Split APKs)
     runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/checkout@v4
 
@@ -98,6 +98,7 @@ jobs:
   linux:
     name: Build Linux (x64 Release)
     runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/checkout@v4
 
@@ -143,6 +144,7 @@ jobs:
   windows:
     name: Build Windows (x64 Release)
     runs-on: windows-latest
+    if: startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/checkout@v4
 
@@ -195,6 +197,7 @@ jobs:
   macos:
     name: Build macOS (Universal Release)
     runs-on: macos-latest
+    if: startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/checkout@v4
 
