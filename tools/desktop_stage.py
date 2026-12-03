@@ -192,7 +192,7 @@ def build_mac(src, obj, out, qmake, args):
     run('make', '-j' + str(args.jobs), 'release', cwd=obj)
     app = out / 'Moonlight.app'
     run('/usr/bin/ditto', obj / 'app/Moonlight.app', app, cwd=obj)
-    run('lipo', '-verify_arch', 'x86_64', 'arm64', app / 'Contents/MacOS/Moonlight', cwd=obj)
+    run('lipo', app / 'Contents/MacOS/Moonlight', '-verify_arch', 'x86_64', 'arm64', cwd=obj)
     run('/usr/libexec/PlistBuddy', '-c', 'Set :CFBundleIdentifier dev.smremote.DesktopSession', app / 'Contents/Info.plist', cwd=obj)
     qt_bins = qt_path(qmake, 'QT_INSTALL_BINS')
     macdeployqt = qt_bins / 'macdeployqt'

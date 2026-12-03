@@ -8,6 +8,7 @@ once before `flutter build linux`, `windows` or `macos` on the target OS.
 """
 
 import argparse
+from collections import deque
 import hashlib
 import json
 import os
@@ -75,7 +76,21 @@ def fetch_asset(args, key):
 
 
 def run(*argv, cwd):
-    subprocess.run([str(x) for x in argv], cwd=cwd, check=True)
+    cmd = [str(x) for x in argv]
+    if os.environ.get('GITHUB_ACTIONS') == 'true':
+        tail = deque(maxlen=10)
+        with subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, errors='replace') as process:
+            for line in process.stdout:
+                print(line, end='', flush=True)
+                if line.strip():
+                    tail.append(line.strip())
+            code = process.wait()
+        if code:
+            print(f'::error::Command failed ({code}): {cmd[0]} :: {" | ".join(tail)[:1500]}', flush=True)
+            raise subprocess.CalledProcessError(code, cmd)
+        return
+    subprocess.run(cmd, cwd=cwd, check=True)
 
 
 def stage_linux(package, work, stage, licenses):
@@ -192,4 +207,6 @@ if __name__ == '__main__':
     try:
         main()
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+        if os.environ.get('GITHUB_ACTIONS') == 'true':
+            print(f'::error::Host staging failed: {error}', flush=True)
         sys.exit(str(error))
