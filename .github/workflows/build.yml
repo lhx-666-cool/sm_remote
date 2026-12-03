@@ -146,6 +146,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -167,11 +171,11 @@ jobs:
 
       - name: Stage Moonlight Qt runtime
         shell: cmd
-        run: python tools\desktop_stage.py
+        run: python -u tools\desktop_stage.py
 
       - name: Stage Sunshine runtime
         shell: cmd
-        run: python tools\host_stage.py
+        run: python -u tools\host_stage.py
 
       - run: flutter pub get
       - run: flutter build windows --release
@@ -210,10 +214,10 @@ jobs:
           cache: true
 
       - name: Stage Moonlight Qt runtime
-        run: python3 tools/desktop_stage.py
+        run: python3 -u tools/desktop_stage.py
 
       - name: Stage Sunshine runtime
-        run: python3 tools/host_stage.py
+        run: python3 -u tools/host_stage.py
 
       - run: flutter pub get
       - run: flutter build macos --release

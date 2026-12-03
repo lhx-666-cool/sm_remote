@@ -168,9 +168,17 @@ def build_mac(src, obj, out, qmake, args):
     run('/usr/bin/ditto', obj / 'app/Moonlight.app', app, cwd=obj)
     run('lipo', '-verify_arch', 'x86_64', 'arm64', app / 'Contents/MacOS/Moonlight', cwd=obj)
     run('/usr/libexec/PlistBuddy', '-c', 'Set :CFBundleIdentifier dev.smremote.DesktopSession', app / 'Contents/Info.plist', cwd=obj)
+    qt_bins = qt_path(qmake, 'QT_INSTALL_BINS')
+    macdeployqt = qt_bins / 'macdeployqt'
+    run(macdeployqt if macdeployqt.is_file() else 'macdeployqt',
+        app, '-qmldir=' + str(src / 'app/gui'), '-appstore-compliant', cwd=obj)
+    for dsym in list(app.rglob('*.dSYM')):
+        shutil.rmtree(dsym, ignore_errors=True)
     identity = os.environ.get('SM_MAC_SIGN_IDENTITY') or os.environ.get('NN_MAC_SIGN_IDENTITY')
-    signing = ['-sign-for-notarization=' + identity] if identity else ['-codesign=-']
-    run('macdeployqt', app, '-appstore-compliant', *signing, cwd=obj)
+    if identity:
+        run('codesign', '--force', '--deep', '--options', 'runtime', '--timestamp', '--sign', identity, app, cwd=obj)
+    else:
+        run('codesign', '--force', '--deep', '--sign', '-', app, cwd=obj)
     run('codesign', '--verify', '--deep', '--strict', app, cwd=obj)
 
 
@@ -186,9 +194,14 @@ def build_windows(src, obj, out, qmake, args):
     shutil.copy2(obj / 'AntiHooking/release/AntiHooking.dll', out)
     for dll in (src / 'libs/windows/lib' / arch).glob('*.dll'):
         shutil.copy2(dll, out)
-    cross = qt_path(qmake, 'QT_INSTALL_BINS') / 'host-qtpaths.bat'
+    qt_bins = qt_path(qmake, 'QT_INSTALL_BINS')
+    windeployqt = qt_bins / 'windeployqt.exe'
+    cross = qt_bins / 'host-qtpaths.bat'
     options = ['--qtpaths', cross] if cross.is_file() else []
-    run('windeployqt', '--release', '--compiler-runtime', '--no-ffmpeg', *options, exe, cwd=obj)
+    run(windeployqt if windeployqt.is_file() else 'windeployqt',
+        '--release', '--no-compiler-runtime', '--no-ffmpeg',
+        '--no-system-d3d-compiler', '--no-system-dxc-compiler',
+        '--qmldir', src / 'app/gui', *options, exe, cwd=obj)
     # Visual Studio redists often deploy as an installer. Stage the app-local CRT.
     vc = os.environ.get('VCToolsRedistDir')
     if vc:
@@ -212,6 +225,30 @@ def notices(src, out, source):
     shutil.copy2(SUPPORT / 'NOTICE', dest)
 
 
+def find_qmake(explicit):
+    if explicit:
+        return explicit
+    found = shutil.which('qmake6') or shutil.which('qmake')
+    if found:
+        return found
+    for env_key in ('QT_ROOT_DIR', 'Qt6_DIR', 'Qt5_DIR'):
+        base = os.environ.get(env_key)
+        if not base:
+            continue
+        root = Path(base)
+        for candidate in (
+            root / 'bin/qmake6',
+            root / 'bin/qmake',
+            root / 'bin/qmake.exe',
+            root / '../../../bin/qmake.exe',
+            root / '../../../bin/qmake',
+        ):
+            resolved = candidate.resolve()
+            if resolved.is_file():
+                return str(resolved)
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--cache', type=Path, default=BUILD / 'desktop-downloads')
@@ -228,7 +265,7 @@ def main():
     if system != 'Windows' and args.arch and args.arch != native_arch:
         parser.error('Use a native Linux builder. macOS always builds universal binaries.')
     args.arch = args.arch or native_arch
-    qmake = args.qmake or shutil.which('qmake6') or shutil.which('qmake')
+    qmake = find_qmake(args.qmake)
     if not qmake:
         parser.error('Qt 6 qmake missing')
     if args.jobs < 1:
@@ -250,7 +287,9 @@ def main():
         # --no-index alone still respects a surrounding worktree's prefix. Initialise
         # the extracted tree so git apply works even inside a repository subfolder.
         run('git', 'init', '-q', cwd=src)
-        run('git', 'apply', '--whitespace=nowarn', SUPPORT / 'moonlight.patch', cwd=src)
+        patch_lf = Path(tmp) / 'moonlight.patch'
+        patch_lf.write_bytes((SUPPORT / 'moonlight.patch').read_bytes().replace(b'\r\n', b'\n'))
+        run('git', 'apply', '--whitespace=nowarn', patch_lf, cwd=src)
         shutil.copy2(SUPPORT / 'private_cli.h', src / 'app')
         {'Linux': build_linux, 'Windows': build_windows, 'Darwin': build_mac}[system](src, obj, stage, qmake, args)
         notices(src, stage, source)

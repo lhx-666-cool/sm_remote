@@ -7,7 +7,7 @@ if [ ! -x "$stage/Moonlight.app/Contents/MacOS/Moonlight" ] || [ ! -f "$stage/li
     echo 'error: Run python3 tools/desktop_stage.py before building for macOS.' >&2
     exit 1
 fi
-if [ ! -x "$host_stage/nn-host-supervisor" ] ||
+if [ ! -x "$host_stage/sm-host-supervisor" ] ||
    [ ! -x "$host_stage/Sunshine-x64.app/Contents/MacOS/Sunshine" ] ||
    [ ! -x "$host_stage/Sunshine-arm64.app/Contents/MacOS/Sunshine" ] ||
    [ ! -f "$host_stage/licenses/SunshineSrc-v2026.914.233613.tar.gz" ]; then
@@ -26,7 +26,11 @@ for arch in x64 arm64; do
     /usr/bin/ditto "$host_stage/Sunshine-$arch.app" "$bundle/Helpers/Sunshine-$arch.app"
     /usr/bin/codesign --verify --deep --strict "$bundle/Helpers/Sunshine-$arch.app"
 done
-/usr/bin/ditto "$host_stage/nn-host-supervisor" "$bundle/Helpers/nn-host-supervisor"
+/usr/bin/ditto "$host_stage/sm-host-supervisor" "$bundle/Helpers/sm-host-supervisor"
 /usr/bin/ditto "$host_stage/licenses" "$bundle/Resources/HostRuntimeLicenses"
 identity="${EXPANDED_CODE_SIGN_IDENTITY:--}"
-/usr/bin/codesign --force --options runtime --sign "$identity" "$bundle/Helpers/nn-host-supervisor"
+if [ "$identity" = "-" ]; then
+    /usr/bin/codesign --force --sign - "$bundle/Helpers/sm-host-supervisor"
+else
+    /usr/bin/codesign --force --options runtime --sign "$identity" "$bundle/Helpers/sm-host-supervisor"
+fi
