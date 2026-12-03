@@ -36,6 +36,11 @@ static void my_application_activate(GApplication* application) {
   gtk_window_set_title(window, "sm_remote");
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
+  // The Linux software renderer uses Skia; Impeller display lists cannot be
+  // painted on its canvas. Keep the default accelerated renderer otherwise.
+  if (g_strcmp0(g_getenv("FLUTTER_LINUX_RENDERER"), "software") == 0) {
+    fl_dart_project_set_enable_impeller(project, FALSE);
+  }
   fl_dart_project_set_dart_entrypoint_arguments(
       project, self->dart_entrypoint_arguments);
 

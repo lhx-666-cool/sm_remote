@@ -40,6 +40,7 @@
 
 - **显示分辨率与显示器切换**：Sunshine 不会通过标准 GameStream `/serverinfo` 协议向客户端上报物理显示器数量与名称，因此跨主机切换屏幕依赖 Sunshine 内置热键顺序切换；串流分辨率（`720p` / `1080p` / `1440p` / `4K`）与显示器编号互为独立配置。
 - **系统权限**：首次启动本机被控或远程控制时，操作系统可能要求授予屏幕录制（如 Linux PipeWire/Portal、macOS Screen Recording）、辅助功能或虚拟输入设备权限；Windows 需放行本地局域网防火墙访问。
+- **Linux 无法创建 GL 上下文**：在显卡驱动或远程 X11 会话无法提供可用 OpenGL 时，可从解压后的目录运行 `FLUTTER_LINUX_RENDERER=software ./sm_remote`。软件渲染仅用于主界面兼容，性能低于硬件渲染；远程串流窗口仍需要 Moonlight 支持的图形环境。
 
 ---
 
