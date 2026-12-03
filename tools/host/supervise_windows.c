@@ -1,6 +1,7 @@
 // SM Remote launcher. The Job Object owns Sunshine and all of its children.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <wchar.h>
 
