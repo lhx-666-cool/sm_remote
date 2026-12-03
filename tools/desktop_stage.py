@@ -15,6 +15,7 @@ Outputs build/desktop-runtime/{linux,windows}-{x64,arm64} or macos-universal.
 Builds never download at app runtime. Re-run after flutter clean.
 """
 import argparse
+from collections import deque
 import hashlib
 import os
 from pathlib import Path
@@ -74,7 +75,32 @@ def fetch(name, args):
 
 
 def run(*cmd, cwd, **kwargs):
-    return subprocess.run([str(x) for x in cmd], cwd=cwd, check=True, **kwargs)
+    cmd_args = [str(x) for x in cmd]
+    if os.environ.get('GITHUB_ACTIONS') == 'true' and not any(k in kwargs for k in ('stdout', 'stderr')):
+        print(f'[desktop_stage] $ {" ".join(cmd_args)}', flush=True)
+        tail = deque(maxlen=25)
+        proc = subprocess.Popen(
+            cmd_args,
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors='replace',
+            env=kwargs.get('env'),
+        )
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            stripped = line.strip()
+            if stripped:
+                tail.append(stripped)
+        code = proc.wait()
+        if code != 0:
+            summary = ' | '.join(list(tail)[-10:])[:1500]
+            print(f'::error::Command failed ({code}): {cmd_args[0]} :: {summary}', flush=True)
+            raise subprocess.CalledProcessError(code, cmd_args)
+        return subprocess.CompletedProcess(cmd_args, code)
+    return subprocess.run(cmd_args, cwd=cwd, check=True, **kwargs)
 
 
 def qt_path(qmake, key):

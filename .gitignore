@@ -48,6 +48,7 @@ app.*.map.json
 
 # Local reference assets (not part of source release)
 /example/
+/github_action_secrets.txt
 
 # Widget Preview related
 .widget_preview/
