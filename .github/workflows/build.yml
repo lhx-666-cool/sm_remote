@@ -47,7 +47,7 @@ jobs:
       - name: Install Android SDK 37 & NDK 29
         run: |
           yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager --install "platforms;android-37" "build-tools;36.0.0" "ndk;29.0.14206865"
+          sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865"
 
       - uses: subosito/flutter-action@v2
         with:
@@ -152,10 +152,11 @@ jobs:
 
       - uses: jurplel/install-qt-action@v4
         with:
-          version: '6.8.3'
+          version: '6.12.0'
           host: windows
           target: desktop
           arch: win64_msvc2022_64
+          aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@073e34d7c2ab4ae6961ed7cca690b3abd5ba5a7e'
           cache: true
 
       - uses: subosito/flutter-action@v2
@@ -164,11 +165,13 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Stage native runtimes
+      - name: Stage Moonlight Qt runtime
         shell: cmd
-        run: |
-          python tools\desktop_stage.py
-          python tools\host_stage.py
+        run: python tools\desktop_stage.py
+
+      - name: Stage Sunshine runtime
+        shell: cmd
+        run: python tools\host_stage.py
 
       - run: flutter pub get
       - run: flutter build windows --release
@@ -193,10 +196,11 @@ jobs:
 
       - uses: jurplel/install-qt-action@v4
         with:
-          version: '6.8.3'
+          version: '6.11.2'
           host: mac
           target: desktop
           arch: clang_64
+          aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@073e34d7c2ab4ae6961ed7cca690b3abd5ba5a7e'
           cache: true
 
       - uses: subosito/flutter-action@v2
@@ -205,10 +209,11 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Stage native runtimes
-        run: |
-          python3 tools/desktop_stage.py
-          python3 tools/host_stage.py
+      - name: Stage Moonlight Qt runtime
+        run: python3 tools/desktop_stage.py
+
+      - name: Stage Sunshine runtime
+        run: python3 tools/host_stage.py
 
       - run: flutter pub get
       - run: flutter build macos --release
