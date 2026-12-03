@@ -1,7 +1,7 @@
 name: sm_remote
 description: "SM 远程 · 跨平台远程桌面"
 publish_to: 'none'
-version: 0.4.2+6
+version: 0.4.3+7
 
 environment:
   sdk: ^3.14.0
