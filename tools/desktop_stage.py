@@ -42,6 +42,8 @@ PINS = {
     'Windows-ARM64.zip': (DEPS_REPO, 'v19', 'ac606be421c8bf14e94128ea2116d3257a425c3d6fa102cd92bbd017f56647e2'),
     'linuxdeploy-x86_64.AppImage': (DEPLOY_REPO, '1-alpha-20251107-1', 'c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d'),
     'linuxdeploy-aarch64.AppImage': (DEPLOY_REPO, '1-alpha-20251107-1', '620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff'),
+    'appimagetool-x86_64.AppImage': ('AppImage/appimagetool', '1.9.1', 'ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0'),
+    'appimagetool-aarch64.AppImage': ('AppImage/appimagetool', '1.9.1', 'f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158'),
 }
 
 
@@ -132,7 +134,10 @@ def build_linux(src, obj, out, qmake, args):
             shutil.copy2(lib, dest)
     if not (plugin_root / 'platforms/libqxcb.so').is_file():
         sys.exit('Install the Qt XCB platform plugin before staging')
-    libs = []
+    qpa = qt_path(qmake, 'QT_INSTALL_LIBS') / 'libQt6XcbQpa.so.6'
+    if not qpa.is_file():
+        sys.exit('Install the Qt XCB platform support library before staging')
+    libs = ['-l', qpa]
     # sdl2-compat dlopens SDL3 so the ELF dependency scanner cannot see it.
     if subprocess.run(['pkg-config', '--exists', 'sdl3']).returncode == 0:
         sdl3 = subprocess.check_output(['pkg-config', '--variable=libdir', 'sdl3'], text=True).strip()
@@ -141,6 +146,8 @@ def build_linux(src, obj, out, qmake, args):
         '-d', src / 'app/deploy/linux/com.moonlight_stream.Moonlight.desktop',
         '-i', src / 'app/res/moonlight.svg', '--deploy-deps-only', plugin_root,
         cwd=obj, env={**os.environ, 'NO_STRIP': '1'}, stdout=subprocess.PIPE, text=True)
+    if not (out / 'usr/lib/libQt6XcbQpa.so.6').is_file():
+        sys.exit('Qt XCB platform support library was not bundled')
     packaged = [Path(line.removeprefix('Deploying shared library ').strip())
                 for line in deployment.stdout.splitlines() if line.startswith('Deploying shared library ')]
     packaged.extend(plugins / p.relative_to(plugin_root) for p in plugin_root.rglob('*.so'))

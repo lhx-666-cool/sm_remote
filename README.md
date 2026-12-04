@@ -72,6 +72,7 @@ flutter build linux   # Windows 用 flutter build windows，macOS 用 flutter bu
 - 每次执行 `flutter clean` 清理 `build/` 后需重新运行两步 `*_stage.py`（若本地已有 `build/*-downloads` 缓存可追加 `--offline`）。
 - Linux 和 Windows 分发时请保留完整输出目录：Linux 运行目录中的 `sm_remote`，Windows 运行 `sm_remote.exe`，macOS 运行完整的 `sm_remote.app`。
 - GitHub Linux 发布包在 Ubuntu 22.04 构建，并检查所有 ELF 文件不依赖高于 `GLIBC_2.35` 的版本；低于该版本的系统无法直接运行。请勿将更新发行版（如 Arch）本地构建的产物当作通用发布包。
+- Linux 发布提供 x64 和 ARM64 的 `.tar.gz` 与 `.AppImage`。AppImage 下载后执行 `chmod +x sm_remote-linux-<架构>.AppImage`，再运行该文件；两种格式都要使用对应处理器架构的版本。
 
 ---
 

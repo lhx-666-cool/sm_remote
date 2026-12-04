@@ -96,9 +96,16 @@ jobs:
           if-no-files-found: error
 
   linux:
-    name: Build Linux (x64 Release)
-    runs-on: ubuntu-22.04
+    name: Build Linux (${{ matrix.arch }} Release)
+    runs-on: ${{ matrix.runner }}
     if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
     steps:
       - uses: actions/checkout@v4
 
@@ -117,10 +124,17 @@ jobs:
             libdrm-dev libegl-dev libgl-dev libwayland-dev libx11-dev
 
       - uses: subosito/flutter-action@v2
+        if: matrix.arch == 'x64'
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
+      - name: Install Flutter on ARM64
+        if: matrix.arch == 'arm64'
+        run: |
+          git clone --filter=blob:none --depth 1 --branch "${FLUTTER_VERSION}" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
 
       - name: Stage native runtimes
         run: |
@@ -128,19 +142,24 @@ jobs:
           python3 tools/host_stage.py
 
       - run: flutter pub get
-      - run: flutter build linux --release
+      - run: flutter build linux --release --target-platform linux-${{ matrix.arch }}
       - name: Verify Linux glibc baseline
-        run: python3 tools/check_linux_abi.py build/linux/x64/release/bundle
+        run: python3 tools/check_linux_abi.py build/linux/${{ matrix.arch }}/release/bundle
 
       - name: Package Linux bundle
         run: |
-          tar -C build/linux/x64/release/bundle -czf sm_remote-linux-x64.tar.gz .
+          tar -C build/linux/${{ matrix.arch }}/release/bundle -czf sm_remote-linux-${{ matrix.arch }}.tar.gz .
 
-      - name: Upload Linux bundle
+      - name: Package Linux AppImage
+        run: python3 tools/linux_package.py
+
+      - name: Upload Linux bundles
         uses: actions/upload-artifact@v4
         with:
-          name: sm_remote-linux-x64
-          path: sm_remote-linux-x64.tar.gz
+          name: sm_remote-linux-${{ matrix.arch }}
+          path: |
+            sm_remote-linux-${{ matrix.arch }}.tar.gz
+            sm_remote-linux-${{ matrix.arch }}.AppImage
           if-no-files-found: error
 
   windows:
