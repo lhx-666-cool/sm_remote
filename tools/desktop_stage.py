@@ -148,6 +148,10 @@ def build_linux(src, obj, out, qmake, args):
         cwd=obj, env={**os.environ, 'NO_STRIP': '1'}, stdout=subprocess.PIPE, text=True)
     if not (out / 'usr/lib/libQt6XcbQpa.so.6').is_file():
         sys.exit('Qt XCB platform support library was not bundled')
+    # linuxdeploy leaves Qt plugins pointing one directory above usr/lib.
+    # Without this, the loader picks the host's incompatible Qt libraries.
+    for plugin in plugin_root.rglob('*.so'):
+        run('patchelf', '--set-rpath', '$ORIGIN:$ORIGIN/../../lib', plugin, cwd=obj)
     packaged = [Path(line.removeprefix('Deploying shared library ').strip())
                 for line in deployment.stdout.splitlines() if line.startswith('Deploying shared library ')]
     packaged.extend(plugins / p.relative_to(plugin_root) for p in plugin_root.rglob('*.so'))
