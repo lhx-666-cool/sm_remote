@@ -121,7 +121,7 @@ jobs:
             qml6-module-qtquick qml6-module-qtqml-workerscript \
             libsdl2-dev libsdl2-ttf-dev libavcodec-dev libavutil-dev \
             libswscale-dev libopus-dev libssl-dev libva-dev libvdpau-dev \
-            libdrm-dev libegl-dev libgl-dev libwayland-dev libx11-dev
+            libdrm-dev libegl-dev libgl-dev libwayland-dev libx11-dev libxi-dev
 
       - uses: subosito/flutter-action@v2
         if: matrix.arch == 'x64'

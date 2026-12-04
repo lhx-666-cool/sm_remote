@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show AppExitResponse;
 
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
 import 'device.dart';
+import 'desktop_lifecycle.dart';
 import 'device_ui.dart';
 import 'host_runtime.dart';
 import 'host_settings.dart';
@@ -61,23 +61,26 @@ class _LibraryState extends State<_Library> {
   List<Device>? _devices;
   Object? _loadError;
   Future<void> _saveQueue = Future.value();
-  AppLifecycleListener? _lifecycle;
+  DesktopLifecycle? _desktop;
 
   @override
   void initState() {
     super.initState();
     final host = _host;
     if (host != null) {
-      _lifecycle = AppLifecycleListener(
-        onExitRequested: () async {
-          try {
-            await host.stop();
-            return AppExitResponse.exit;
-          } catch (_) {
-            return AppExitResponse.cancel;
-          }
-        },
-      );
+      _desktop = DesktopLifecycle(host, () => context);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(
+            _desktop!.initialize().catchError((Object error) {
+              if (mounted) {
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(SnackBar(content: Text('后台运行初始化失败：$error')));
+              }
+            }),
+          );
+        }
+      });
       unawaited(_maybeAutoStartHost(host));
     }
     _load();
@@ -93,7 +96,7 @@ class _LibraryState extends State<_Library> {
 
   @override
   void dispose() {
-    _lifecycle?.dispose();
+    _desktop?.dispose();
     _host?.dispose();
     super.dispose();
   }
@@ -110,9 +113,8 @@ class _LibraryState extends State<_Library> {
       if (mounted) setState(() {});
     } on Exception {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('暂时无法读取串流设置')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('暂时无法读取串流设置')));
       }
     }
   }
