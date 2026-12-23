@@ -292,9 +292,50 @@ install_steam_audio_drivers = disabled
     return host;
   }
 
+  @visibleForTesting
+  static ({List<HostPeer> active, List<HostPeer> stale})
+  deduplicatePendingPairings(List<HostPeer> peers) {
+    // Sunshine returns pending pairings oldest-to-newest. If a client exited
+    // mid-pairing and re-initiated pairing, keep the newest request per
+    // (address, name) and mark older duplicates stale.
+    final active = <HostPeer>[];
+    final stale = <HostPeer>[];
+    final seen = <(String, String)>{};
+    for (final peer in peers.reversed) {
+      final address = peer.address?.trim() ?? '';
+      final name = peer.name.trim();
+      if (address.isNotEmpty && name.isNotEmpty) {
+        final key = (address, name);
+        if (!seen.add(key)) {
+          stale.add(peer);
+          continue;
+        }
+      }
+      active.add(peer);
+    }
+    return (active: active, stale: stale);
+  }
+
   Future<List<HostPeer>> pending() async {
     final result = await _runningHost.request('GET', '/api/pin');
-    return _peers(result, 'pairings', 'id');
+    final peers = _peers(result, 'pairings', 'id');
+    final split = deduplicatePendingPairings(peers);
+    for (final stale in split.stale) {
+      unawaited(cancelPairing(stale.id).catchError((_) => false));
+    }
+    return split.active;
+  }
+
+  Future<bool> cancelPairing(String id) async {
+    if (!RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(id)) {
+      throw ArgumentError('无效的配对请求 ID');
+    }
+    final result = await _runningHost.request(
+      'DELETE',
+      '/api/pin',
+      payload: {'pairing_id': id},
+    );
+    return result['status'] == true;
   }
 
   Future<void> approve(String id, String pin, String name) async {

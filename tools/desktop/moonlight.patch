@@ -1,6 +1,8 @@
+diff --git a/app/backend/computermanager.cpp b/app/backend/computermanager.cpp
+index 96177da..5a2b21a 100644
 --- a/app/backend/computermanager.cpp
 +++ b/app/backend/computermanager.cpp
-@@ -622,7 +622,13 @@ private:
+@@ -622,7 +622,17 @@ private:
                 break;
             }
          } catch (const GfeHttpResponseException& e) {
@@ -9,12 +11,18 @@
 +                emit pairingCompleted(m_Computer, tr("%1 rejected pairing. Confirm the PIN on this host. If an old client entry remains in Sunshine, remove it and try again. %2")
 +                    .arg(m_Computer->name, e.toQString()));
 +            }
++            else if (e.getStatusCode() == 409) {
++                emit pairingCompleted(m_Computer, tr("%1 already has a pending pairing request. Dismiss the old request on the host or retry shortly. %2")
++                    .arg(m_Computer->name, e.toQString()));
++            }
 +            else {
 +                emit pairingCompleted(m_Computer, tr("Host returned error: %1").arg(e.toQString()));
 +            }
          } catch (const QtNetworkReplyException& e) {
              emit pairingCompleted(m_Computer, e.toQString());
          }
+diff --git a/app/backend/nvcomputer.cpp b/app/backend/nvcomputer.cpp
+index 60f06e0..ff0c42f 100644
 --- a/app/backend/nvcomputer.cpp
 +++ b/app/backend/nvcomputer.cpp
 @@ -201,8 +201,8 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
@@ -28,6 +36,8 @@
      this->currentGameId = NvHTTP::getCurrentGame(serverInfo);
      this->appVersion = NvHTTP::getXmlString(serverInfo, "appversion");
      this->gfeVersion = NvHTTP::getXmlString(serverInfo, "GfeVersion");
+diff --git a/app/backend/nvhttp.cpp b/app/backend/nvhttp.cpp
+index f447b4f..7d5db33 100644
 --- a/app/backend/nvhttp.cpp
 +++ b/app/backend/nvhttp.cpp
 @@ -134,6 +134,7 @@ QString
@@ -53,7 +63,30 @@
                  serverInfo = openConnectionToString(m_BaseUrlHttp,
                                                      "serverinfo",
                                                      nullptr,
-@@ -552,12 +554,17 @@ NvHTTP::openConnection(QUrl baseUrl,
+@@ -493,7 +495,10 @@ NvHTTP::openConnection(QUrl baseUrl,
+     url.setPath("/" + command);
+ 
+     // Use a placeholder UID for GFE allow them to quit games for each other.
+-    url.setQuery("uniqueid=" + (m_UseTrueUid ? IdentityManager::get()->getUniqueId() : "0123456789ABCDEF") +
++    const QString effectiveUid = !m_PairingUniqueId.isEmpty()
++        ? m_PairingUniqueId
++        : (m_UseTrueUid ? IdentityManager::get()->getUniqueId() : QStringLiteral("0123456789ABCDEF"));
++    url.setQuery("uniqueid=" + effectiveUid +
+                  "&uuid=" + QUuid::createUuid().toRfc4122().toHex() +
+                  ((arguments != nullptr) ? ("&" + arguments) : ""));
+ 
+@@ -527,7 +532,9 @@ NvHTTP::openConnection(QUrl baseUrl,
+     if (logLevel >= NvLogLevel::NVLL_VERBOSE) {
+         qInfo() << "Executing request:" << url.toString();
+     }
+-    loop.exec(QEventLoop::ExcludeUserInputEvents);
++    if (!QCoreApplication::closingDown()) {
++        loop.exec(QEventLoop::ExcludeUserInputEvents);
++    }
+ 
+     // Abort the request if it timed out
+     if (!reply->isFinished())
+@@ -552,12 +559,17 @@ NvHTTP::openConnection(QUrl baseUrl,
          }
  
          if (reply->error() == QNetworkReply::SslHandshakeFailedError) {
@@ -73,6 +106,8 @@
          else if (reply->error() == QNetworkReply::OperationCanceledError) {
              QtNetworkReplyException exception(QNetworkReply::TimeoutError, "Request timed out");
              delete reply;
+diff --git a/app/backend/nvhttp.h b/app/backend/nvhttp.h
+index ea70780..17ed026 100644
 --- a/app/backend/nvhttp.h
 +++ b/app/backend/nvhttp.h
 @@ -119,6 +119,7 @@ public:
@@ -83,12 +118,140 @@
  
      static
      void
-@@ -199,4 +200,5 @@ private:
+@@ -145,6 +146,8 @@ public:
+     void setAddress(NvAddress address);
+     void setHttpsPort(uint16_t port);
+     void setTrueUid(bool useTrueUid);
++    bool usesTrueUid() const { return m_UseTrueUid; }
++    void setPairingUniqueId(const QString& uid) { m_PairingUniqueId = uid; }
+ 
+     NvAddress address();
+ 
+@@ -199,4 +202,6 @@ private:
      QNetworkAccessManager* m_Nam;
      QSslCertificate m_ServerCert;
      bool m_UseTrueUid;
 +    bool m_ServerInfoAuthenticated = false;
++    QString m_PairingUniqueId;
  };
+diff --git a/app/backend/nvpairingmanager.cpp b/app/backend/nvpairingmanager.cpp
+index 82a67b7..b20a554 100644
+--- a/app/backend/nvpairingmanager.cpp
++++ b/app/backend/nvpairingmanager.cpp
+@@ -1,6 +1,10 @@
+ #include "nvpairingmanager.h"
+ #include "utils.h"
+ 
++#include <QSysInfo>
++#include <QUrl>
++#include <QUuid>
++
+ #include <stdexcept>
+ 
+ #include <openssl/bio.h>
+@@ -203,9 +207,55 @@ NvPairingManager::saltPin(const QByteArray& salt, QString pin)
+     return QByteArray().append(salt).append(pin.toUtf8());
+ }
+ 
++namespace {
++QString resolveClientDeviceName()
++{
++    QString raw = QSysInfo::machineHostName().trimmed();
++    QString clean;
++    clean.reserve(raw.size());
++    for (QChar ch : raw) {
++        if (!ch.isNull() && ch.unicode() >= 0x20 && ch.unicode() != 0x7F) {
++            clean.append(ch);
++        }
++    }
++    clean = clean.trimmed();
++    if (clean.isEmpty() ||
++        clean.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) == 0 ||
++        clean.compare(QStringLiteral("roth"), Qt::CaseInsensitive) == 0) {
++        const QString product = QSysInfo::prettyProductName().trimmed();
++        clean = product.isEmpty() ? QStringLiteral("SM Remote Desktop")
++                                  : QStringLiteral("SM Remote (%1)").arg(product);
++    }
++    while (clean.toUtf8().size() > 64 && clean.size() > 1) {
++        clean.chop(1);
++    }
++    return clean.isEmpty() ? QStringLiteral("SM Remote Desktop") : clean;
++}
++
++struct ScopedPairingUid {
++    NvHTTP& http;
++    explicit ScopedPairingUid(NvHTTP& h) : http(h) {
++        if (http.usesTrueUid()) {
++            // Sunshine retains pending pairing sessions by uniqueid for 5 minutes.
++            // Use a fresh per-attempt ID so exiting mid-pairing never blocks retries.
++            const QString freshUid = QString::fromLatin1(
++                QUuid::createUuid().toRfc4122().toHex().left(16).toUpper());
++            http.setPairingUniqueId(freshUid);
++        }
++    }
++    ~ScopedPairingUid() {
++        http.setPairingUniqueId(QString());
++    }
++};
++} // namespace
++
+ NvPairingManager::PairState
+ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverCert)
+ {
++    ScopedPairingUid pairingUidScope(m_Http);
++    const QString encodedDeviceName = QString::fromLatin1(
++        QUrl::toPercentEncoding(resolveClientDeviceName()));
++
+     int serverMajorVersion = NvHTTP::parseQuad(appVersion).at(0);
+     qInfo() << "Pairing with server generation:" << serverMajorVersion;
+ 
+@@ -232,7 +282,7 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
+ 
+     QString getCert = m_Http.openConnectionToString(m_Http.m_BaseUrlHttp,
+                                                     "pair",
+-                                                    "devicename=roth&updateState=1&phrase=getservercert&salt=" +
++                                                    "devicename=" + encodedDeviceName + "&updateState=1&phrase=getservercert&salt=" +
+                                                     salt.toHex() + "&clientcert=" + IdentityManager::get()->getCertificate().toHex(),
+                                                     0);
+     NvHTTP::verifyResponseStatus(getCert);
+@@ -266,7 +316,7 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
+     QByteArray encryptedChallenge = encrypt(randomChallenge, aesKey);
+     QString challengeXml = m_Http.openConnectionToString(m_Http.m_BaseUrlHttp,
+                                                          "pair",
+-                                                         "devicename=roth&updateState=1&clientchallenge=" +
++                                                         "devicename=" + encodedDeviceName + "&updateState=1&clientchallenge=" +
+                                                          encryptedChallenge.toHex(),
+                                                          REQUEST_TIMEOUT_MS);
+     NvHTTP::verifyResponseStatus(challengeXml);
+@@ -297,7 +347,7 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
+     QByteArray encryptedChallengeResponseHash = encrypt(paddedHash, aesKey);
+     QString respXml = m_Http.openConnectionToString(m_Http.m_BaseUrlHttp,
+                                                     "pair",
+-                                                    "devicename=roth&updateState=1&serverchallengeresp=" +
++                                                    "devicename=" + encodedDeviceName + "&updateState=1&serverchallengeresp=" +
+                                                     encryptedChallengeResponseHash.toHex(),
+                                                     REQUEST_TIMEOUT_MS);
+     NvHTTP::verifyResponseStatus(respXml);
+@@ -344,7 +394,7 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
+ 
+     QString secretRespXml = m_Http.openConnectionToString(m_Http.m_BaseUrlHttp,
+                                                           "pair",
+-                                                          "devicename=roth&updateState=1&clientpairingsecret=" +
++                                                          "devicename=" + encodedDeviceName + "&updateState=1&clientpairingsecret=" +
+                                                           clientPairingSecret.toHex(),
+                                                           REQUEST_TIMEOUT_MS);
+     NvHTTP::verifyResponseStatus(secretRespXml);
+@@ -357,7 +407,7 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
+ 
+     QString pairChallengeXml = m_Http.openConnectionToString(m_Http.m_BaseUrlHttps,
+                                                              "pair",
+-                                                             "devicename=roth&updateState=1&phrase=pairchallenge",
++                                                             "devicename=" + encodedDeviceName + "&updateState=1&phrase=pairchallenge",
+                                                              REQUEST_TIMEOUT_MS);
+     NvHTTP::verifyResponseStatus(pairChallengeXml);
+     if (NvHTTP::getXmlString(pairChallengeXml, "paired") != "1")
+diff --git a/app/cli/commandlineparser.cpp b/app/cli/commandlineparser.cpp
+index 2acac45..f36a675 100644
 --- a/app/cli/commandlineparser.cpp
 +++ b/app/cli/commandlineparser.cpp
 @@ -354,6 +354,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
@@ -107,6 +270,8 @@
  }
  
  QString StreamCommandLineParser::getHost() const
+diff --git a/app/cli/commandlineparser.h b/app/cli/commandlineparser.h
+index 0f68599..413bcb2 100644
 --- a/app/cli/commandlineparser.h
 +++ b/app/cli/commandlineparser.h
 @@ -63,10 +63,12 @@ public:
@@ -122,6 +287,8 @@
      QMap<QString, StreamingPreferences::WindowMode> m_WindowModeMap;
      QMap<QString, StreamingPreferences::AudioConfig> m_AudioConfigMap;
      QMap<QString, StreamingPreferences::VideoCodecConfig> m_VideoCodecMap;
+diff --git a/app/cli/pair.cpp b/app/cli/pair.cpp
+index 2012166..75a62f6 100644
 --- a/app/cli/pair.cpp
 +++ b/app/cli/pair.cpp
 @@ -76,9 +76,9 @@ public:
@@ -137,6 +304,8 @@
                  }
                  else {
                      Q_ASSERT(!m_PredefinedPin.isEmpty());
+diff --git a/app/main.cpp b/app/main.cpp
+index 2b701d7..41bd915 100644
 --- a/app/main.cpp
 +++ b/app/main.cpp
 @@ -54,6 +54,7 @@
@@ -228,9 +397,11 @@
  
      int err = app.exec();
  
+diff --git a/app/streaming/input/input.cpp b/app/streaming/input/input.cpp
+index 2597f99..b3f98fc 100644
 --- a/app/streaming/input/input.cpp
 +++ b/app/streaming/input/input.cpp
-@@ -135,6 +135,11 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
+@@ -135,6 +135,16 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
      m_SpecialKeyCombos[KeyComboToggleKeyboardGrab].scanCode = SDL_SCANCODE_K;
      m_SpecialKeyCombos[KeyComboToggleKeyboardGrab].enabled = WMUtils::isRunningDesktopEnvironment();
  
@@ -239,10 +410,15 @@
 +    m_SpecialKeyCombos[KeyComboScreenshot].scanCode = SDL_SCANCODE_P;
 +    m_SpecialKeyCombos[KeyComboScreenshot].enabled = true;
 +
++    m_SpecialKeyCombos[KeyComboToggleToolbar].keyCombo = KeyComboToggleToolbar;
++    m_SpecialKeyCombos[KeyComboToggleToolbar].keyCode = SDLK_t;
++    m_SpecialKeyCombos[KeyComboToggleToolbar].scanCode = SDL_SCANCODE_T;
++    m_SpecialKeyCombos[KeyComboToggleToolbar].enabled = true;
++
      m_OldIgnoreDevices = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
      m_OldIgnoreDevicesExcept = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT);
  
-@@ -352,6 +357,10 @@ bool SdlInputHandler::isSystemKeyCaptureActive()
+@@ -352,11 +362,15 @@ bool SdlInputHandler::isSystemKeyCaptureActive()
  
  void SdlInputHandler::setCaptureActive(bool active)
  {
@@ -253,19 +429,115 @@
      if (active) {
          // If we're in relative mode, try to activate SDL's relative mouse mode
          if (m_AbsoluteMouseMode || SDL_SetRelativeMouseMode(SDL_TRUE) < 0) {
+             // Relative mouse mode didn't work or was disabled, so we'll just hide the cursor
+-            SDL_ShowCursor(m_MouseCursorCapturedVisibilityState);
++            SDL_ShowCursor(m_ToolbarCursorOverride ? SDL_ENABLE : m_MouseCursorCapturedVisibilityState);
+             m_FakeMouseCaptureActive = true;
+         }
+ 
+@@ -404,6 +418,59 @@ void SdlInputHandler::setCaptureActive(bool active)
+     updateKeyboardGrabState();
+ }
+ 
++void SdlInputHandler::setToolbarCursorOverride(bool active)
++{
++    m_ToolbarCursorOverride = active;
++    if (active) {
++        SDL_ShowCursor(SDL_ENABLE);
++    }
++    else if (m_FakeMouseCaptureActive && SDL_GetRelativeMouseMode() == SDL_FALSE) {
++        SDL_ShowCursor(m_MouseCursorCapturedVisibilityState);
++    }
++}
++
++void SdlInputHandler::toggleMouseMode()
++{
++    performSpecialKeyCombo(KeyComboToggleMouseMode);
++}
++
++void SdlInputHandler::pasteClipboardText()
++{
++    performSpecialKeyCombo(KeyComboPasteText);
++}
++
++void SdlInputHandler::sendKeyCombo(short keyCode, char modifiers)
++{
++    if (!LiIsInputStreamEnabled()) {
++        return;
++    }
++    raiseAllKeys();
++
++    struct ModKey { char flag; short vk; };
++    const ModKey modKeys[] = {
++        {MODIFIER_CTRL,  static_cast<short>(0x8000 | 0x11)},
++        {MODIFIER_ALT,   static_cast<short>(0x8000 | 0x12)},
++        {MODIFIER_SHIFT, static_cast<short>(0x8000 | 0x10)},
++        {MODIFIER_META,  static_cast<short>(0x8000 | 0x5B)},
++    };
++    char activeMods = 0;
++    for (const auto& m : modKeys) {
++        if (modifiers & m.flag) {
++            activeMods |= m.flag;
++            LiSendKeyboardEvent2(m.vk, KEY_ACTION_DOWN, activeMods, 0);
++        }
++    }
++    const short wireKey = static_cast<short>(keyCode | 0x8000);
++    LiSendKeyboardEvent2(wireKey, KEY_ACTION_DOWN, modifiers, 0);
++    LiSendKeyboardEvent2(wireKey, KEY_ACTION_UP, modifiers, 0);
++    for (int i = 3; i >= 0; --i) {
++        if (modifiers & modKeys[i].flag) {
++            activeMods &= static_cast<char>(~modKeys[i].flag);
++            LiSendKeyboardEvent2(modKeys[i].vk, KEY_ACTION_UP, activeMods, 0);
++        }
++    }
++}
++
+ void SdlInputHandler::handleTouchFingerEvent(SDL_TouchFingerEvent* event)
+ {
+ #if SDL_VERSION_ATLEAST(2, 0, 10)
+diff --git a/app/streaming/input/input.h b/app/streaming/input/input.h
+index 151c69c..6308ade 100644
 --- a/app/streaming/input/input.h
 +++ b/app/streaming/input/input.h
-@@ -168,6 +168,7 @@ private:
+@@ -152,6 +152,16 @@ public:
+ 
+     void updatePointerRegionLock();
+ 
++    bool isAbsoluteMouseMode() const { return m_AbsoluteMouseMode; }
++
++    void toggleMouseMode();
++
++    void pasteClipboardText();
++
++    void sendKeyCombo(short keyCode, char modifiers);
++
++    void setToolbarCursorOverride(bool active);
++
+     static
+     QString getUnmappedGamepads();
+ 
+@@ -168,6 +178,8 @@ private:
          KeyComboTogglePointerRegionLock,
          KeyComboQuitAndExit,
          KeyComboToggleKeyboardGrab,
 +        KeyComboScreenshot,
++        KeyComboToggleToolbar,
          KeyComboMax
      };
  
+@@ -226,6 +238,7 @@ private:
+     QStringList m_IgnoreDeviceGuids;
+     StreamingPreferences::CaptureSysKeysMode m_CaptureSystemKeysMode;
+     int m_MouseCursorCapturedVisibilityState;
++    bool m_ToolbarCursorOverride = false;
+ 
+     struct {
+         KeyCombo keyCombo;
+diff --git a/app/streaming/input/keyboard.cpp b/app/streaming/input/keyboard.cpp
+index 29e218d..b1cea5c 100644
 --- a/app/streaming/input/keyboard.cpp
 +++ b/app/streaming/input/keyboard.cpp
-@@ -177,6 +177,12 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
+@@ -177,6 +177,20 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
          updateKeyboardGrabState();
          break;
  
@@ -275,12 +547,165 @@
 +#endif
 +        break;
 +
++    case KeyComboToggleToolbar: {
++        SDL_Event toggleEvent{};
++        toggleEvent.type = SDL_USEREVENT;
++        toggleEvent.user.code = SDL_CODE_TOGGLE_TOOLBAR;
++        SDL_PushEvent(&toggleEvent);
++        break;
++    }
++
      default:
          Q_UNREACHABLE();
      }
+diff --git a/app/streaming/session.cpp b/app/streaming/session.cpp
+index 40c1e59..0c321bb 100644
 --- a/app/streaming/session.cpp
 +++ b/app/streaming/session.cpp
-@@ -1616,11 +1616,13 @@ bool Session::startConnectionAsync()
+@@ -1,5 +1,7 @@
+ #include "session.h"
++#include "desktop_toolbar.h"
+ #include "settings/streamingpreferences.h"
++#include <memory>
+ #include "streaming/streamutils.h"
+ #include "backend/richpresencemanager.h"
+ 
+@@ -1504,7 +1506,10 @@ void Session::updateOptimalWindowDisplayMode()
+ 
+ void Session::toggleFullscreen()
+ {
+-    bool fullScreen = !(SDL_GetWindowFlags(m_Window) & m_FullScreenFlag);
++    bool fullScreen = !(SDL_GetWindowFlags(m_Window) & SDL_WINDOW_FULLSCREEN_DESKTOP);
++    if (fullScreen && m_FullScreenFlag == 0) {
++        m_FullScreenFlag = SDL_WINDOW_FULLSCREEN_DESKTOP;
++    }
+ 
+ #if defined(Q_OS_WIN32) || defined(Q_OS_DARWIN)
+     // Destroy the video decoder before toggling full-screen because D3D9 can try
+@@ -1539,10 +1544,122 @@ void Session::toggleFullscreen()
+     // Input handler might need to start/stop keyboard grab after changing modes
+     m_InputHandler->updateKeyboardGrabState();
+ 
++    m_IsFullScreen = fullScreen;
++
+     // Input handler might need stop/stop mouse grab after changing modes
+     m_InputHandler->updatePointerRegionLock();
+ }
+ 
++void Session::setDisplayMode(StreamingPreferences::WindowMode mode)
++{
++    if (!m_Window) {
++        return;
++    }
++    m_Preferences->windowMode = mode;
++    Uint32 targetFlag = 0;
++    if (mode == StreamingPreferences::WM_FULLSCREEN_DESKTOP) {
++        targetFlag = SDL_WINDOW_FULLSCREEN_DESKTOP;
++        m_FullScreenFlag = SDL_WINDOW_FULLSCREEN_DESKTOP;
++    }
++    else if (mode == StreamingPreferences::WM_FULLSCREEN) {
++#ifdef Q_OS_DARWIN
++        if (qEnvironmentVariableIntValue("I_WANT_BUGGY_FULLSCREEN") == 0) {
++            targetFlag = SDL_WINDOW_FULLSCREEN_DESKTOP;
++        }
++        else {
++            targetFlag = SDL_WINDOW_FULLSCREEN;
++        }
++#else
++        targetFlag = SDL_WINDOW_FULLSCREEN;
++#endif
++        m_FullScreenFlag = targetFlag;
++    }
++
++    Uint32 currentFlags = SDL_GetWindowFlags(m_Window) & SDL_WINDOW_FULLSCREEN_DESKTOP;
++    if (currentFlags == targetFlag) {
++        m_IsFullScreen = (targetFlag != 0);
++        return;
++    }
++
++#if defined(Q_OS_WIN32) || defined(Q_OS_DARWIN)
++    SDL_LockMutex(m_DecoderLock);
++    delete m_VideoDecoder;
++    m_VideoDecoder = nullptr;
++    SDL_UnlockMutex(m_DecoderLock);
++#endif
++
++    SDL_SetWindowFullscreen(m_Window, targetFlag);
++
++#ifdef Q_OS_DARWIN
++    if (targetFlag == 0) {
++        int x, y, width, height;
++        getWindowDimensions(x, y, width, height);
++        SDL_SetWindowSize(m_Window, width, height);
++        SDL_SetWindowPosition(m_Window, x, y);
++    }
++#endif
++
++    m_IsFullScreen = (targetFlag != 0);
++    m_InputHandler->updateKeyboardGrabState();
++    m_InputHandler->updatePointerRegionLock();
++}
++
++StreamingPreferences::WindowMode Session::currentDisplayMode() const
++{
++    if (!m_Window) {
++        return m_Preferences->windowMode;
++    }
++    Uint32 fsFlags = SDL_GetWindowFlags(m_Window) & SDL_WINDOW_FULLSCREEN_DESKTOP;
++    if (fsFlags == SDL_WINDOW_FULLSCREEN_DESKTOP) {
++        return StreamingPreferences::WM_FULLSCREEN_DESKTOP;
++    }
++    if (fsFlags == SDL_WINDOW_FULLSCREEN) {
++        return StreamingPreferences::WM_FULLSCREEN;
++    }
++    return StreamingPreferences::WM_WINDOWED;
++}
++
++bool Session::isFullscreenNow() const
++{
++    return m_Window && (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
++}
++
++void Session::setUserAudioMuted(bool muted)
++{
++    m_UserAudioMuted = muted;
++    m_AudioMuted = m_UserAudioMuted || m_FocusLostMuted;
++}
++
++void Session::setViewOnly(bool viewOnly)
++{
++    if (viewOnly) {
++        if (m_InputHandler) {
++            m_InputHandler->raiseAllKeys();
++            m_InputHandler->setCaptureActive(false);
++        }
++        LiSetInputStreamEnabled(false);
++    }
++    else {
++        LiSetInputStreamEnabled(true);
++        if (m_InputHandler && (isFullscreenNow() || m_InputHandler->isAbsoluteMouseMode())) {
++            m_InputHandler->setCaptureActive(true);
++        }
++    }
++    updateWindowTitle();
++}
++
++void Session::updateWindowTitle()
++{
++    if (!m_Window) {
++        return;
++    }
++    const QString title = LiIsInputStreamEnabled()
++        ? tr("%1 - SM Remote").arg(m_Computer->name)
++        : tr("%1 - SM Remote (仅观看)").arg(m_Computer->name);
++    const auto utf8 = title.toUtf8();
++    SDL_SetWindowTitle(m_Window, utf8.constData());
++}
++
+ void Session::notifyMouseEmulationMode(bool enabled)
+ {
+     m_MouseEmulationRefCount += enabled ? 1 : -1;
+@@ -1616,11 +1733,13 @@ bool Session::startConnectionAsync()
                        m_App.id, &m_StreamConfig,
                        enableGameOptimizations,
                        m_Preferences->playAudioOnHost,
@@ -296,7 +721,7 @@
          return false;
      } catch (const QtNetworkReplyException& e) {
          emit displayLaunchError(e.toQString());
-@@ -1838,15 +1840,12 @@ void Session::exec()
+@@ -1838,15 +1957,11 @@ void Session::exec()
  #endif
      }
  
@@ -308,16 +733,15 @@
 -    std::string windowName = QString(m_Computer->name + " - Moonlight").toStdString();
 -#endif
 +    const QString baseTitle = LiIsInputStreamEnabled() ? tr("%1 - SM Remote").arg(m_Computer->name) :
-+                                                        tr("%1 - SM Remote (View only)").arg(m_Computer->name);
-+    const QString shortcuts = tr("Ctrl+Alt+Shift: P Screenshot, X Fullscreen, Q Disconnect");
-+    const auto windowName = (baseTitle + " | " + shortcuts).toUtf8();
++                                                        tr("%1 - SM Remote (仅观看)").arg(m_Computer->name);
++    const auto windowName = baseTitle.toUtf8();
  
 -    m_Window = SDL_CreateWindow(windowName.c_str(),
 +    m_Window = SDL_CreateWindow(windowName.constData(),
                                  x,
                                  y,
                                  width,
-@@ -1857,7 +1856,7 @@ void Session::exec()
+@@ -1857,7 +1972,7 @@ void Session::exec()
                      "SDL_CreateWindow() failed with platform flags: %s",
                      SDL_GetError());
  
@@ -326,7 +750,7 @@
                                      x,
                                      y,
                                      width,
-@@ -1867,6 +1866,7 @@ void Session::exec()
+@@ -1867,6 +1982,7 @@ void Session::exec()
              SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                           "SDL_CreateWindow() failed: %s",
                           SDL_GetError());
@@ -334,27 +758,264 @@
  
              delete m_InputHandler;
              m_InputHandler = nullptr;
-@@ -2008,6 +2008,13 @@ void Session::exec()
+@@ -1957,6 +2073,69 @@ void Session::exec()
+     // Toggle the stats overlay if requested by the user
+     m_OverlayManager.setOverlayState(Overlay::OverlayDebug, m_Preferences->showPerformanceOverlay);
+ 
++    DesktopToolbar::Callbacks toolbarCallbacks;
++    toolbarCallbacks.toggleFullscreen = [this] {
++        toggleFullscreen();
++        if (m_InputHandler) m_InputHandler->raiseAllKeys();
++    };
++    toolbarCallbacks.setDisplayMode = [this](StreamingPreferences::WindowMode mode) {
++        setDisplayMode(mode);
++        if (m_InputHandler) m_InputHandler->raiseAllKeys();
++    };
++    toolbarCallbacks.getDisplayMode = [this] { return currentDisplayMode(); };
++    toolbarCallbacks.isFullscreen = [this] { return isFullscreenNow(); };
++    toolbarCallbacks.isAudioMuted = [this] { return isUserAudioMuted(); };
++    toolbarCallbacks.setAudioMuted = [this](bool muted) { setUserAudioMuted(muted); };
++    toolbarCallbacks.isViewOnly = [this] { return isViewOnly(); };
++    toolbarCallbacks.setViewOnly = [this](bool viewOnly) { setViewOnly(viewOnly); };
++    toolbarCallbacks.isAbsoluteMouse = [this] {
++        return m_InputHandler ? m_InputHandler->isAbsoluteMouseMode() : m_Preferences->absoluteMouseMode;
++    };
++    toolbarCallbacks.toggleMouseMode = [this] {
++        if (m_InputHandler) m_InputHandler->toggleMouseMode();
++    };
++    toolbarCallbacks.isStatsOverlayEnabled = [this] {
++        return m_OverlayManager.isOverlayEnabled(Overlay::OverlayDebug);
++    };
++    toolbarCallbacks.setStatsOverlayEnabled = [this](bool enabled) {
++        m_OverlayManager.setOverlayState(Overlay::OverlayDebug, enabled);
++    };
++    toolbarCallbacks.takeScreenshot = [] {
++#ifdef HAVE_FFMPEG
++        requestDesktopScreenshot();
++#endif
++    };
++    toolbarCallbacks.pasteClipboard = [this] {
++        if (m_InputHandler) m_InputHandler->pasteClipboardText();
++    };
++    toolbarCallbacks.sendKeyCombo = [this](short vk, char mods) {
++        if (m_InputHandler) m_InputHandler->sendKeyCombo(vk, mods);
++    };
++    toolbarCallbacks.minimizeWindow = [this] {
++        if (m_Window) SDL_MinimizeWindow(m_Window);
++    };
++    toolbarCallbacks.disconnect = [] {
++        SDL_Event quitEvent{};
++        quitEvent.type = SDL_QUIT;
++        quitEvent.quit.timestamp = SDL_GetTicks();
++        SDL_PushEvent(&quitEvent);
++    };
++    toolbarCallbacks.reconnectWithSettings = [this](const QJsonObject& settings) {
++        emit reconnectRequested(settings);
++        SDL_Event quitEvent{};
++        quitEvent.type = SDL_QUIT;
++        quitEvent.quit.timestamp = SDL_GetTicks();
++        SDL_PushEvent(&quitEvent);
++    };
++    toolbarCallbacks.pushOverlaySurface = [this](SDL_Surface* surface) {
++        m_OverlayManager.updateOverlaySurface(Overlay::OverlayToolbar, surface);
++    };
++    toolbarCallbacks.setCursorOverride = [this](bool active) {
++        if (m_InputHandler) m_InputHandler->setToolbarCursorOverride(active);
++    };
++    std::unique_ptr<DesktopToolbar> toolbar = std::make_unique<DesktopToolbar>(
++        m_Window, m_Preferences, std::move(toolbarCallbacks));
++
+     // Switch to async logging mode when we enter the SDL loop
+     StreamUtils::enterAsyncLoggingMode();
+ 
+@@ -1976,6 +2155,7 @@ void Session::exec()
+         // and other problems.
+         if (!SDL_WaitEventTimeout(&event, 1000)) {
+             presence.runCallbacks();
++            if (toolbar) toolbar->tick();
+             continue;
+         }
+ #else
+@@ -1992,9 +2172,11 @@ void Session::exec()
+             SDL_Delay(10);
+ #endif
+             presence.runCallbacks();
++            if (toolbar) toolbar->tick();
+             continue;
+         }
+ #endif
++        if (toolbar) toolbar->tick();
+         switch (event.type) {
+         case SDL_QUIT:
+             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+@@ -2008,6 +2190,25 @@ void Session::exec()
                      m_VideoDecoder->renderFrameOnMainThread();
                  }
                  break;
 +            case SDL_CODE_SCREENSHOT_RESULT: {
-+                const QString status = event.user.data1 ? tr("Screenshot saved to Pictures/SM Remote") :
-+                                                         tr("Could not save screenshot");
-+                const auto title = (baseTitle + " | " + status + " | " + shortcuts).toUtf8();
-+                SDL_SetWindowTitle(m_Window, title.constData());
++                if (toolbar) {
++                    toolbar->showToast(
++                        event.user.data1 ? QStringLiteral("✓ 截图已保存到 Pictures/SM Remote")
++                                         : QStringLiteral("截图保存失败"),
++                        event.user.data1 == nullptr);
++                }
++                break;
++            }
++            case SDL_CODE_TOGGLE_TOOLBAR: {
++                if (m_InputHandler && SDL_GetRelativeMouseMode() == SDL_TRUE) {
++                    m_InputHandler->setCaptureActive(false);
++                    m_InputHandler->raiseAllKeys();
++                }
++                if (toolbar) {
++                    toolbar->toggleFromHotkey();
++                }
 +                break;
 +            }
              case SDL_CODE_FLUSH_WINDOW_EVENT_BARRIER:
                  m_FlushingWindowEventsRef--;
                  break;
+@@ -2046,17 +2247,20 @@ void Session::exec()
+             switch (event.window.event) {
+             case SDL_WINDOWEVENT_FOCUS_LOST:
+                 if (m_Preferences->muteOnFocusLoss) {
+-                    m_AudioMuted = true;
++                    m_FocusLostMuted = true;
++                    m_AudioMuted = m_UserAudioMuted || m_FocusLostMuted;
+                 }
+                 m_InputHandler->notifyFocusLost();
+                 break;
+             case SDL_WINDOWEVENT_FOCUS_GAINED:
+                 if (m_Preferences->muteOnFocusLoss) {
+-                    m_AudioMuted = false;
++                    m_FocusLostMuted = false;
++                    m_AudioMuted = m_UserAudioMuted || m_FocusLostMuted;
+                 }
+                 m_InputHandler->notifyFocusGained();
+                 break;
+             case SDL_WINDOWEVENT_LEAVE:
++                if (toolbar) toolbar->handleMouseLeave();
+                 m_InputHandler->notifyMouseLeave();
+                 break;
+             }
+@@ -2150,6 +2354,9 @@ void Session::exec()
+                         currentDisplayIndex = newDisplayIndex;
+                         updateOptimalWindowDisplayMode();
+                     }
++                    if (toolbar) {
++                        toolbar->onWindowChanged();
++                    }
+ 
+                     break;
+                 }
+@@ -2243,22 +2450,37 @@ void Session::exec()
+             m_InputHandler->updatePointerRegionLock();
+ 
+             SDL_UnlockMutex(m_DecoderLock);
++            if (toolbar) {
++                toolbar->onWindowChanged();
++            }
+             break;
+ 
+         case SDL_KEYUP:
+         case SDL_KEYDOWN:
+             presence.runCallbacks();
++            if (toolbar && toolbar->handleKeyEvent(&event.key)) {
++                break;
++            }
+             m_InputHandler->handleKeyEvent(&event.key);
+             break;
+         case SDL_MOUSEBUTTONDOWN:
+         case SDL_MOUSEBUTTONUP:
+             presence.runCallbacks();
++            if (toolbar && toolbar->handleMouseButton(&event.button)) {
++                break;
++            }
+             m_InputHandler->handleMouseButtonEvent(&event.button);
+             break;
+         case SDL_MOUSEMOTION:
++            if (toolbar && toolbar->handleMouseMotion(&event.motion)) {
++                break;
++            }
+             m_InputHandler->handleMouseMotionEvent(&event.motion);
+             break;
+         case SDL_MOUSEWHEEL:
++            if (toolbar && toolbar->handleMouseWheel(&event.wheel)) {
++                break;
++            }
+             m_InputHandler->handleMouseWheelEvent(&event.wheel);
+             break;
+         case SDL_CONTROLLERAXISMOTION:
+@@ -2308,6 +2530,8 @@ void Session::exec()
+     }
+ 
+ DispatchDeferredCleanup:
++    toolbar.reset();
++
+     // Switch back to synchronous logging mode
+     StreamUtils::exitAsyncLoggingMode();
+ 
+diff --git a/app/streaming/session.h b/app/streaming/session.h
+index 53ac9e0..648c3b3 100644
+--- a/app/streaming/session.h
++++ b/app/streaming/session.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <QJsonObject>
+ #include <QSemaphore>
+ #include <QQuickWindow>
+ 
+@@ -134,6 +135,8 @@ signals:
+ 
+     void displayLaunchError(QString text);
+ 
++    void reconnectRequested(QJsonObject settings);
++
+     void quitStarting();
+ 
+     void sessionFinished(int portTestResult);
+@@ -167,6 +170,22 @@ private:
+ 
+     void toggleFullscreen();
+ 
++    void setDisplayMode(StreamingPreferences::WindowMode mode);
++
++    StreamingPreferences::WindowMode currentDisplayMode() const;
++
++    bool isFullscreenNow() const;
++
++    void setUserAudioMuted(bool muted);
++
++    bool isUserAudioMuted() const { return m_UserAudioMuted; }
++
++    void setViewOnly(bool viewOnly);
++
++    bool isViewOnly() const { return !LiIsInputStreamEnabled(); }
++
++    void updateWindowTitle();
++
+     void notifyMouseEmulationMode(bool enabled);
+ 
+     void updateOptimalWindowDisplayMode();
+@@ -256,6 +275,8 @@ private:
+     SDL_mutex* m_DecoderLock;
+     bool m_AudioDisabled;
+     bool m_AudioMuted;
++    bool m_UserAudioMuted = false;
++    bool m_FocusLostMuted = false;
+     Uint32 m_FullScreenFlag;
+     QQuickWindow* m_QtWindow;
+     bool m_UnexpectedTermination;
+diff --git a/app/streaming/video/decoder.h b/app/streaming/video/decoder.h
+index 2214850..0b8c7a0 100644
 --- a/app/streaming/video/decoder.h
 +++ b/app/streaming/video/decoder.h
-@@ -5,6 +5,11 @@
+@@ -5,6 +5,12 @@
  #include "settings/streamingpreferences.h"
  
  #define SDL_CODE_FRAME_READY 0
 +#define SDL_CODE_SCREENSHOT_RESULT 1
++#define SDL_CODE_TOGGLE_TOOLBAR 2
 +
 +#ifdef HAVE_FFMPEG
 +void requestDesktopScreenshot();
@@ -362,6 +1023,72 @@
  
  #define MAX_SLICES 4
  
+diff --git a/app/streaming/video/ffmpeg-renderers/d3d11va.cpp b/app/streaming/video/ffmpeg-renderers/d3d11va.cpp
+index fed027f..24bd72e 100644
+--- a/app/streaming/video/ffmpeg-renderers/d3d11va.cpp
++++ b/app/streaming/video/ffmpeg-renderers/d3d11va.cpp
+@@ -1192,6 +1192,11 @@ bool D3D11VARenderer::createOverlayVertexBuffer(Overlay::OverlayType type, int w
+         renderRect.x = 0;
+         renderRect.y = m_DisplayHeight - height;
+     }
++    else if (type == Overlay::OverlayToolbar) {
++        // Top center
++        renderRect.x = SDL_max(0, (int)(m_DisplayWidth - width) / 2);
++        renderRect.y = SDL_max(0, (int)(m_DisplayHeight - height));
++    }
+ 
+     renderRect.w = width;
+     renderRect.h = height;
+diff --git a/app/streaming/video/ffmpeg-renderers/drm.cpp b/app/streaming/video/ffmpeg-renderers/drm.cpp
+index 50d7a39..0f803fb 100644
+--- a/app/streaming/video/ffmpeg-renderers/drm.cpp
++++ b/app/streaming/video/ffmpeg-renderers/drm.cpp
+@@ -1573,6 +1573,11 @@ void DrmRenderer::notifyOverlayUpdated(Overlay::OverlayType type)
+             overlayRect.x = 0;
+             overlayRect.y = 0;
+         }
++        else if (type == Overlay::OverlayToolbar) {
++            // Top center
++            overlayRect.x = SDL_max(0, (m_OutputRect.w - newSurface->w) / 2);
++            overlayRect.y = 0;
++        }
+ 
+         overlayRect.w = newSurface->w;
+         overlayRect.h = newSurface->h;
+diff --git a/app/streaming/video/ffmpeg-renderers/dxva2.cpp b/app/streaming/video/ffmpeg-renderers/dxva2.cpp
+index e438615..90785ea 100644
+--- a/app/streaming/video/ffmpeg-renderers/dxva2.cpp
++++ b/app/streaming/video/ffmpeg-renderers/dxva2.cpp
+@@ -668,6 +668,11 @@ void DXVA2Renderer::notifyOverlayUpdated(Overlay::OverlayType type)
+         renderRect.x = 0;
+         renderRect.y = 0;
+     }
++    else if (type == Overlay::OverlayToolbar) {
++        // Top center
++        renderRect.x = SDL_max(0, (int)(m_DisplayWidth - newSurface->w) / 2);
++        renderRect.y = 0;
++    }
+ 
+     renderRect.w = newSurface->w;
+     renderRect.h = newSurface->h;
+diff --git a/app/streaming/video/ffmpeg-renderers/eglvid.cpp b/app/streaming/video/ffmpeg-renderers/eglvid.cpp
+index e5090b6..35d55be 100644
+--- a/app/streaming/video/ffmpeg-renderers/eglvid.cpp
++++ b/app/streaming/video/ffmpeg-renderers/eglvid.cpp
+@@ -213,6 +213,11 @@ void EGLRenderer::renderOverlay(Overlay::OverlayType type, int viewportWidth, in
+             // Top left
+             overlayRect.x = 0;
+             overlayRect.y = viewportHeight - newSurface->h;
++        }
++        else if (type == Overlay::OverlayToolbar) {
++            // Top center
++            overlayRect.x = SDL_max(0, (viewportWidth - newSurface->w) / 2);
++            overlayRect.y = SDL_max(0, viewportHeight - newSurface->h);
+         } else {
+             SDL_assert(false);
+         }
+diff --git a/app/streaming/video/ffmpeg-renderers/pacer/pacer.cpp b/app/streaming/video/ffmpeg-renderers/pacer/pacer.cpp
+index 27fec65..707356f 100644
 --- a/app/streaming/video/ffmpeg-renderers/pacer/pacer.cpp
 +++ b/app/streaming/video/ffmpeg-renderers/pacer/pacer.cpp
 @@ -1,3 +1,11 @@
@@ -484,22 +1211,276 @@
      // Wait until after next frame to free this one to ensure the GPU
      // doesn't stall or read garbage if the backing buffer gets returned
      // to the pool and the decoder tries to write a new frame into it
+diff --git a/app/streaming/video/ffmpeg-renderers/plvk.cpp b/app/streaming/video/ffmpeg-renderers/plvk.cpp
+index 3a7b2a1..2e46b46 100644
+--- a/app/streaming/video/ffmpeg-renderers/plvk.cpp
++++ b/app/streaming/video/ffmpeg-renderers/plvk.cpp
+@@ -1038,6 +1038,11 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
+                 overlayParts[i].dst.x0 = 0;
+                 overlayParts[i].dst.y0 = 0;
+             }
++            else if (i == Overlay::OverlayToolbar) {
++                // Top center
++                overlayParts[i].dst.x0 = SDL_max(0, (int)((targetFrame.crop.x1 - overlayParts[i].src.x1) / 2));
++                overlayParts[i].dst.y0 = 0;
++            }
+             overlayParts[i].dst.x1 = overlayParts[i].dst.x0 + overlayParts[i].src.x1;
+             overlayParts[i].dst.y1 = overlayParts[i].dst.y0 + overlayParts[i].src.y1;
+ 
+diff --git a/app/streaming/video/ffmpeg-renderers/sdlvid.cpp b/app/streaming/video/ffmpeg-renderers/sdlvid.cpp
+index 1faf3c4..b095a77 100644
+--- a/app/streaming/video/ffmpeg-renderers/sdlvid.cpp
++++ b/app/streaming/video/ffmpeg-renderers/sdlvid.cpp
+@@ -246,6 +246,13 @@ void SdlRenderer::renderOverlay(Overlay::OverlayType type)
+                 m_OverlayRects[type].x = 0;
+                 m_OverlayRects[type].y = 0;
+             }
++            else if (type == Overlay::OverlayToolbar) {
++                // Top center
++                SDL_Rect viewportRect;
++                SDL_RenderGetViewport(m_Renderer, &viewportRect);
++                m_OverlayRects[type].x = SDL_max(0, (viewportRect.w - newSurface->w) / 2);
++                m_OverlayRects[type].y = 0;
++            }
+ 
+             m_OverlayRects[type].w = newSurface->w;
+             m_OverlayRects[type].h = newSurface->h;
+diff --git a/app/streaming/video/ffmpeg-renderers/vaapi.cpp b/app/streaming/video/ffmpeg-renderers/vaapi.cpp
+index 90e042e..46094f3 100644
+--- a/app/streaming/video/ffmpeg-renderers/vaapi.cpp
++++ b/app/streaming/video/ffmpeg-renderers/vaapi.cpp
+@@ -766,6 +766,11 @@ void VAAPIRenderer::notifyOverlayUpdated(Overlay::OverlayType type)
+             overlayRect.x = 0;
+             overlayRect.y = 0;
+         }
++        else if (type == Overlay::OverlayToolbar) {
++            // Top center (X computed per-frame from current windowWidth)
++            overlayRect.x = 0;
++            overlayRect.y = 0;
++        }
+ 
+         overlayRect.w = newSurface->w;
+         overlayRect.h = newSurface->h;
+@@ -851,6 +856,11 @@ VAAPIRenderer::renderFrame(AVFrame* frame)
+ 
+             SDL_Rect overlayRect = m_OverlayRect[type];
+ 
++            if (type == Overlay::OverlayToolbar) {
++                overlayRect.x = SDL_max(0, (windowWidth - overlayRect.w) / 2);
++                overlayRect.y = 0;
++            }
++
+             // Negative values are relative to the other side of the window
+             if (overlayRect.x < 0) {
+                 overlayRect.x += windowWidth;
+diff --git a/app/streaming/video/ffmpeg-renderers/vdpau.cpp b/app/streaming/video/ffmpeg-renderers/vdpau.cpp
+index dc0522e..943216d 100644
+--- a/app/streaming/video/ffmpeg-renderers/vdpau.cpp
++++ b/app/streaming/video/ffmpeg-renderers/vdpau.cpp
+@@ -447,6 +447,11 @@ void VDPAURenderer::notifyOverlayUpdated(Overlay::OverlayType type)
+             overlayRect.x0 = 0;
+             overlayRect.y0 = 0;
+         }
++        else if (type == Overlay::OverlayToolbar) {
++            // Top center
++            overlayRect.x0 = SDL_max(0, (int)(m_DisplayWidth - newSurface->w) / 2);
++            overlayRect.y0 = 0;
++        }
+ 
+         overlayRect.x1 = overlayRect.x0 + newSurface->w;
+         overlayRect.y1 = overlayRect.y0 + newSurface->h;
+diff --git a/app/streaming/video/ffmpeg-renderers/vt_avsamplelayer.mm b/app/streaming/video/ffmpeg-renderers/vt_avsamplelayer.mm
+index c7d03ed..4c2c592 100644
+--- a/app/streaming/video/ffmpeg-renderers/vt_avsamplelayer.mm
++++ b/app/streaming/video/ffmpeg-renderers/vt_avsamplelayer.mm
+@@ -42,7 +42,8 @@ public:
+           m_LastColorSpace(-1),
+           m_ColorSpace(nullptr),
+           m_VsyncMutex(nullptr),
+-          m_VsyncPassed(nullptr)
++          m_VsyncPassed(nullptr),
++          m_ToolbarImageView(nullptr)
+     {
+         SDL_zero(m_OverlayTextFields);
+         for (int i = 0; i < Overlay::OverlayMax; i++) {
+@@ -86,6 +87,12 @@ public:
+             CGColorSpaceRelease(m_ColorSpace);
+         }
+ 
++        if (m_ToolbarImageView != nullptr) {
++            [m_ToolbarImageView removeFromSuperview];
++            [m_ToolbarImageView release];
++            m_ToolbarImageView = nullptr;
++        }
++
+         for (int i = 0; i < Overlay::OverlayMax; i++) {
+             if (m_OverlayTextFields[i] != nullptr) {
+                 [m_OverlayTextFields[i] removeFromSuperview];
+@@ -401,6 +408,61 @@ public:
+ 
+     void updateOverlayOnMainThread(Overlay::OverlayType type)
+     { @autoreleasepool {
++        if (type == Overlay::OverlayToolbar) {
++            if (!Session::get()->getOverlayManager().isOverlayEnabled(type)) {
++                if (m_ToolbarImageView != nullptr) {
++                    [m_ToolbarImageView setHidden:YES];
++                }
++                return;
++            }
++            SDL_Surface* surface = Session::get()->getOverlayManager().getUpdatedOverlaySurface(type);
++            if (surface != nullptr) {
++                CGFloat scale = m_StreamView.window ? m_StreamView.window.backingScaleFactor : 1.0;
++                if (scale <= 0.0) {
++                    scale = 1.0;
++                }
++                CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
++                NSData* data = [NSData dataWithBytes:surface->pixels length:surface->pitch * surface->h];
++                CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
++                CGImageRef cgImage = CGImageCreate(
++                    surface->w,
++                    surface->h,
++                    8,
++                    32,
++                    surface->pitch,
++                    cs,
++                    kCGImageAlphaFirst | kCGBitmapByteOrder32Little,
++                    provider,
++                    nullptr,
++                    false,
++                    kCGRenderingIntentDefault);
++                CGFloat logicalW = surface->w / scale;
++                CGFloat logicalH = surface->h / scale;
++                SDL_FreeSurface(surface);
++                CGDataProviderRelease(provider);
++                CGColorSpaceRelease(cs);
++
++                if (cgImage != nullptr) {
++                    NSImage* nsImage = [[NSImage alloc] initWithCGImage:cgImage size:NSMakeSize(logicalW, logicalH)];
++                    CGImageRelease(cgImage);
++                    if (m_ToolbarImageView == nullptr) {
++                        m_ToolbarImageView = [[NSImageView alloc] initWithFrame:NSZeroRect];
++                        [m_ToolbarImageView setImageScaling:NSImageScaleNone];
++                        [m_ToolbarImageView setAutoresizingMask:(NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin)];
++                        [m_StreamView addSubview:m_ToolbarImageView];
++                    }
++                    NSRect bounds = m_StreamView.bounds;
++                    CGFloat x = SDL_max(0.0, (bounds.size.width - logicalW) / 2.0);
++                    CGFloat y = SDL_max(0.0, bounds.size.height - logicalH);
++                    [m_ToolbarImageView setFrame:NSMakeRect(x, y, logicalW, logicalH)];
++                    [m_ToolbarImageView setImage:nsImage];
++                    [m_ToolbarImageView setHidden:NO];
++                    [nsImage release];
++                }
++            }
++            return;
++        }
++
+         // Lazy initialization for the overlay
+         if (m_OverlayTextFields[type] == nullptr) {
+             m_OverlayTextFields[type] = [[NSTextField alloc] initWithFrame:m_StreamView.bounds];
+@@ -486,6 +548,7 @@ private:
+     NSView* m_StreamView;
+     dispatch_block_t m_OverlayUpdateBlocks[Overlay::OverlayMax];
+     NSTextField* m_OverlayTextFields[Overlay::OverlayMax];
++    NSImageView* m_ToolbarImageView;
+     CVDisplayLinkRef m_DisplayLink;
+     int m_LastColorSpace;
+     CGColorSpaceRef m_ColorSpace;
+diff --git a/app/streaming/video/ffmpeg-renderers/vt_metal.mm b/app/streaming/video/ffmpeg-renderers/vt_metal.mm
+index 2852d43..58c6e7f 100644
+--- a/app/streaming/video/ffmpeg-renderers/vt_metal.mm
++++ b/app/streaming/video/ffmpeg-renderers/vt_metal.mm
+@@ -538,6 +538,11 @@ public:
+                     renderRect.x = 0;
+                     renderRect.y = m_LastDrawableHeight - overlayTexture.height;
+                 }
++                else if (i == Overlay::OverlayToolbar) {
++                    // Top center
++                    renderRect.x = SDL_max(0, (int)(m_LastDrawableWidth - overlayTexture.width) / 2);
++                    renderRect.y = SDL_max(0, (int)(m_LastDrawableHeight - overlayTexture.height));
++                }
+ 
+                 renderRect.w = overlayTexture.width;
+                 renderRect.h = overlayTexture.height;
+diff --git a/app/streaming/video/overlaymanager.cpp b/app/streaming/video/overlaymanager.cpp
+index ab1da16..022535c 100644
+--- a/app/streaming/video/overlaymanager.cpp
++++ b/app/streaming/video/overlaymanager.cpp
+@@ -111,6 +111,20 @@ SDL_Color OverlayManager::getOverlayColor(OverlayType type)
+     return m_Overlays[type].color;
+ }
+ 
++void OverlayManager::updateOverlaySurface(OverlayType type, SDL_Surface* surface)
++{
++    m_Overlays[type].enabled = (surface != nullptr);
++    SDL_Surface* oldSurface = (SDL_Surface*)SDL_AtomicSetPtr(
++        (void**)&m_Overlays[type].surface,
++        surface);
++    if (m_Renderer != nullptr) {
++        m_Renderer->notifyOverlayUpdated(type);
++    }
++    if (oldSurface != nullptr) {
++        SDL_FreeSurface(oldSurface);
++    }
++}
++
+ void OverlayManager::setOverlayRenderer(IOverlayRenderer* renderer)
+ {
+     m_Renderer = renderer;
+@@ -122,6 +136,11 @@ void OverlayManager::notifyOverlayUpdated(OverlayType type)
+         return;
+     }
+ 
++    if (type == OverlayType::OverlayToolbar) {
++        m_Renderer->notifyOverlayUpdated(type);
++        return;
++    }
++
+     // Construct the required font to render the overlay
+     if (m_Overlays[type].font == nullptr) {
+         if (m_FontData.isEmpty()) {
+diff --git a/app/streaming/video/overlaymanager.h b/app/streaming/video/overlaymanager.h
+index 8f8a60b..60061ef 100644
+--- a/app/streaming/video/overlaymanager.h
++++ b/app/streaming/video/overlaymanager.h
+@@ -10,6 +10,7 @@ namespace Overlay {
+ enum OverlayType {
+     OverlayDebug,
+     OverlayStatusUpdate,
++    OverlayToolbar,
+     OverlayMax
+ };
+ 
+@@ -33,6 +34,7 @@ public:
+     int getOverlayMaxTextLength();
+     void setOverlayTextUpdated(OverlayType type);
+     void setOverlayState(OverlayType type, bool enabled);
++    void updateOverlaySurface(OverlayType type, SDL_Surface* surface);
+     SDL_Color getOverlayColor(OverlayType type);
+     int getOverlayFontSize(OverlayType type);
+     SDL_Surface* getUpdatedOverlaySurface(OverlayType type);
+diff --git a/moonlight-common-c/moonlight-common-c/src/InputStream.c b/moonlight-common-c/moonlight-common-c/src/InputStream.c
+index 3b56098..86fa77c 100644
 --- a/moonlight-common-c/moonlight-common-c/src/InputStream.c
 +++ b/moonlight-common-c/moonlight-common-c/src/InputStream.c
-@@ -3,6 +3,7 @@
+@@ -3,6 +3,8 @@
  static SOCKET inputSock = INVALID_SOCKET;
  static unsigned char currentAesIv[16];
  static bool initialized;
++static bool streamStarted;
 +static bool inputStreamEnabled = true;
  static bool encryptedControlStream;
  static bool needsBatchedScroll;
  static int batchedScrollDelta;
-@@ -647,6 +648,14 @@ static int sendEnableHaptics(void) {
+@@ -647,6 +649,17 @@ static int sendEnableHaptics(void) {
      return err;
  }
  
 +void LiSetInputStreamEnabled(bool enabled) {
 +    inputStreamEnabled = enabled;
++    if (streamStarted) {
++        initialized = enabled;
++    }
 +}
 +
 +bool LiIsInputStreamEnabled(void) {
@@ -509,7 +1490,7 @@
  // Begin the input stream
  int startInputStream(void) {
      int err;
-@@ -671,11 +680,13 @@ int startInputStream(void) {
+@@ -671,11 +684,14 @@ int startInputStream(void) {
          return err;
      }
  
@@ -518,8 +1499,9 @@
 -
 -    // GFE will not send haptics events without this magic packet first
 -    sendEnableHaptics();
-+    // Keep the channel lifecycle intact for view-only sessions but leave every
-+    // LiSend* event producer disabled, including startup cursor movement.
++    // Keep the channel lifecycle intact for view-only sessions and allow live
++    // toggling during a session without reconnecting.
++    streamStarted = true;
 +    initialized = inputStreamEnabled;
 +    if (initialized) {
 +        // GFE will not send haptics events without this magic packet first
@@ -528,6 +1510,16 @@
  
      return err;
  }
+@@ -683,6 +699,7 @@ int startInputStream(void) {
+ // Stops the input stream
+ int stopInputStream(void) {
+     // No more packets should be queued now
++    streamStarted = false;
+     initialized = false;
+     LbqSignalQueueShutdown(&packetHolderFreeList);
+ 
+diff --git a/moonlight-common-c/moonlight-common-c/src/Limelight.h b/moonlight-common-c/moonlight-common-c/src/Limelight.h
+index 22bee46..dae976c 100644
 --- a/moonlight-common-c/moonlight-common-c/src/Limelight.h
 +++ b/moonlight-common-c/moonlight-common-c/src/Limelight.h
 @@ -559,6 +559,10 @@ void LiStopConnection(void);

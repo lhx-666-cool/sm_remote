@@ -2237,10 +2237,19 @@ index f29563f1c112bbc271045b6e0a9d8306788d2ef7..b35960637df41ad46523b8466379e138
      }
  
 diff --git a/app/src/main/java/com/limelight/nvstream/http/NvHTTP.java b/app/src/main/java/com/limelight/nvstream/http/NvHTTP.java
-index ccf1921ad3b172f9e3b1af249ef09bab8d255452..4c7ee18701e520b64036f3491b3317e757817c60 100644
+index ccf1921ad3b172f9e3b1af249ef09bab8d255452..5413112231cf5f6e72602d95812fb3eaa95318bb 100644
 --- a/app/src/main/java/com/limelight/nvstream/http/NvHTTP.java
 +++ b/app/src/main/java/com/limelight/nvstream/http/NvHTTP.java
-@@ -70,8 +70,14 @@ public class NvHTTP {
+@@ -62,6 +62,8 @@ import okhttp3.ResponseBody;
+ 
+ public class NvHTTP {
+     private String uniqueId;
++    private String pairingUniqueId;
++    private String deviceName = "SM Remote Android";
+     private PairingManager pm;
+ 
+     private static final int DEFAULT_HTTPS_PORT = 47984;
+@@ -70,8 +72,14 @@ public class NvHTTP {
      public static final int LONG_CONNECTION_TIMEOUT = 5000;
      public static final int READ_TIMEOUT = 7000;
  
@@ -2257,7 +2266,39 @@ index ccf1921ad3b172f9e3b1af249ef09bab8d255452..4c7ee18701e520b64036f3491b3317e7
  
      private HttpUrl baseUrlHttp;
  
-@@ -134,23 +140,10 @@ public class NvHTTP {
+@@ -90,6 +98,31 @@ public class NvHTTP {
+         this.serverCert = serverCert;
+     }
+ 
++    void setPairingUniqueId(String pairingUniqueId) {
++        this.pairingUniqueId = pairingUniqueId;
++    }
++
++    public void setDeviceName(String name) {
++        if (name == null) {
++            return;
++        }
++        StringBuilder clean = new StringBuilder(name.length());
++        for (int i = 0; i < name.length(); i++) {
++            char ch = name.charAt(i);
++            if (ch >= 0x20 && ch != 0x7f) {
++                clean.append(ch);
++            }
++        }
++        String trimmed = clean.toString().trim();
++        if (trimmed.isEmpty() || trimmed.equalsIgnoreCase("roth")) {
++            return;
++        }
++        while (trimmed.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 64 && trimmed.length() > 1) {
++            trimmed = trimmed.substring(0, trimmed.length() - 1);
++        }
++        this.deviceName = trimmed;
++    }
++
+     private static X509TrustManager getDefaultTrustManager() {
+         try {
+             TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+@@ -134,23 +167,10 @@ public class NvHTTP {
                  throw new IllegalStateException("Should never be called");
              }
              public void checkServerTrusted(X509Certificate[] certs, String authType) throws CertificateException {
@@ -2284,7 +2325,7 @@ index ccf1921ad3b172f9e3b1af249ef09bab8d255452..4c7ee18701e520b64036f3491b3317e7
                  }
              }
          };
-@@ -173,6 +166,11 @@ public class NvHTTP {
+@@ -173,6 +193,11 @@ public class NvHTTP {
          };
  
          httpClientLongConnectTimeout = new OkHttpClient.Builder()
@@ -2296,7 +2337,43 @@ index ccf1921ad3b172f9e3b1af249ef09bab8d255452..4c7ee18701e520b64036f3491b3317e7
                  .connectionPool(new ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
                  .hostnameVerifier(hv)
                  .readTimeout(READ_TIMEOUT, TimeUnit.MILLISECONDS)
-@@ -777,7 +775,7 @@ public class NvHTTP {
+@@ -411,12 +436,16 @@ public class NvHTTP {
+     }
+ 
+     private HttpUrl getCompleteUrl(HttpUrl baseUrl, String path, String query) {
+-        return baseUrl.newBuilder()
++        String effectiveUniqueId = pairingUniqueId != null ? pairingUniqueId : uniqueId;
++        HttpUrl.Builder builder = baseUrl.newBuilder()
+                 .addPathSegment(path)
+                 .query(query)
+-                .addQueryParameter("uniqueid", uniqueId)
+-                .addQueryParameter("uuid", UUID.randomUUID().toString())
+-                .build();
++                .addQueryParameter("uniqueid", effectiveUniqueId)
++                .addQueryParameter("uuid", UUID.randomUUID().toString());
++        if ("pair".equals(path)) {
++            builder.addQueryParameter("devicename", deviceName);
++        }
++        return builder.build();
+     }
+ 
+     private ResponseBody openHttpConnection(OkHttpClient client, HttpUrl baseUrl, String path) throws IOException {
+@@ -706,12 +735,12 @@ public class NvHTTP {
+ 
+     String executePairingCommand(String additionalArguments, boolean enableReadTimeout) throws HostHttpResponseException, IOException {
+         return openHttpConnectionToString(enableReadTimeout ? httpClientLongConnectTimeout : httpClientLongConnectNoReadTimeout,
+-                baseUrlHttp, "pair", "devicename=roth&updateState=1&" + additionalArguments);
++                baseUrlHttp, "pair", "updateState=1&" + additionalArguments);
+     }
+ 
+     String executePairingChallenge() throws HostHttpResponseException, IOException {
+         return openHttpConnectionToString(httpClientLongConnectTimeout, getHttpsUrl(true),
+-                "pair", "devicename=roth&updateState=1&phrase=pairchallenge");
++                "pair", "updateState=1&phrase=pairchallenge");
+     }
+ 
+     public void unpair() throws IOException {
+@@ -777,7 +806,7 @@ public class NvHTTP {
              }
          }
  
@@ -2305,6 +2382,36 @@ index ccf1921ad3b172f9e3b1af249ef09bab8d255452..4c7ee18701e520b64036f3491b3317e7
              "appid=" + appId +
              "&mode=" + context.negotiatedWidth + "x" + context.negotiatedHeight + "x" + fps +
              "&additionalStates=1&sops=" + (enableSops ? 1 : 0) +
+diff --git a/app/src/main/java/com/limelight/nvstream/http/PairingManager.java b/app/src/main/java/com/limelight/nvstream/http/PairingManager.java
+index 65994b61ca9c2cf49a66f9054ce6bac7eb6b6d34..e28890bb8aadabb8390ce373810910b6ad340a17 100644
+--- a/app/src/main/java/com/limelight/nvstream/http/PairingManager.java
++++ b/app/src/main/java/com/limelight/nvstream/http/PairingManager.java
+@@ -183,6 +183,25 @@ public class PairingManager {
+     }
+     
+     public PairState pair(String serverInfo, String pin) throws IOException, XmlPullParserException {
++        boolean isNvidiaServer = false;
++        try {
++            String state = NvHTTP.getXmlString(serverInfo, "state", false);
++            isNvidiaServer = state != null && state.contains("MJOLNIR");
++        } catch (Exception ignored) {
++        }
++        if (!isNvidiaServer) {
++            // Sunshine keys pending pairing sessions by uniqueid for 5 minutes.
++            // Use a fresh per-attempt pairing ID so exiting mid-pairing never blocks retries.
++            http.setPairingUniqueId(bytesToHex(generateRandomBytes(8)));
++        }
++        try {
++            return pairInternal(serverInfo, pin);
++        } finally {
++            http.setPairingUniqueId(null);
++        }
++    }
++
++    private PairState pairInternal(String serverInfo, String pin) throws IOException, XmlPullParserException {
+         PairingHashAlgorithm hashAlgo;
+ 
+         int serverMajorVersion = http.getServerMajorVersion(serverInfo);
 diff --git a/app/src/main/java/com/limelight/nvstream/jni/MoonBridge.java b/app/src/main/java/com/limelight/nvstream/jni/MoonBridge.java
 index 0dcafff5596698660951943da529fc32e3f12bf1..decf66dbc56e566aac31835b494aed3787fa6a8a 100644
 --- a/app/src/main/java/com/limelight/nvstream/jni/MoonBridge.java

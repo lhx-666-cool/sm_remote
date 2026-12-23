@@ -175,7 +175,7 @@ def linux_notices(out, libraries):
         for package in packages:
             directory = Path('/usr/share/licenses') / package
             if directory.is_dir():
-                shutil.copytree(directory, dest / package)
+                shutil.copytree(directory, dest / package, ignore_dangling_symlinks=True)
         if packages:
             (dest / 'packages.txt').write_bytes(subprocess.check_output(['pacman', '-Qi', *sorted(packages)]))
         shared = Path('/usr/share/licenses/spdx')
@@ -257,7 +257,7 @@ def notices(src, out, source):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(file, target)
     # Exact helper source and modifications travel with the binary.
-    for file in (source, SUPPORT / 'private_cli.h', SUPPORT / 'moonlight.patch', SUPPORT / 'COPYING', Path(__file__)):
+    for file in (source, SUPPORT / 'private_cli.h', SUPPORT / 'desktop_toolbar.h', SUPPORT / 'moonlight.patch', SUPPORT / 'COPYING', Path(__file__)):
         shutil.copy2(file, dest)
     shutil.copy2(SUPPORT / 'NOTICE', dest)
 
@@ -328,6 +328,7 @@ def main():
         patch_lf.write_bytes((SUPPORT / 'moonlight.patch').read_bytes().replace(b'\r\n', b'\n'))
         run('git', 'apply', '--whitespace=nowarn', patch_lf, cwd=src)
         shutil.copy2(SUPPORT / 'private_cli.h', src / 'app')
+        shutil.copy2(SUPPORT / 'desktop_toolbar.h', src / 'app')
         {'Linux': build_linux, 'Windows': build_windows, 'Darwin': build_mac}[system](src, obj, stage, qmake, args)
         notices(src, stage, source)
         target = root / key

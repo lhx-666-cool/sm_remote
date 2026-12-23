@@ -35,6 +35,115 @@ bool _busy = false;
 /// Cancels discovery or an outstanding PIN request. Has no effect once streaming.
 void cancelDesktopPairing() => _pairing?.stop('已取消配对');
 
+class DesktopStreamConfig {
+  const DesktopStreamConfig({
+    required this.width,
+    required this.height,
+    required this.fps,
+    required this.bitrate,
+    required this.playHostAudio,
+    required this.absoluteMouse,
+    this.viewOnly = false,
+    this.displayMode = 'windowed',
+    this.videoDecoder = 'auto',
+    this.diagnostics = false,
+  });
+
+  final int width;
+  final int height;
+  final int fps;
+  final int bitrate;
+  final bool playHostAudio;
+  final bool absoluteMouse;
+  final bool viewOnly;
+  final String displayMode;
+  final String videoDecoder;
+  final bool diagnostics;
+
+  static const _validDisplayModes = {'windowed', 'borderless', 'fullscreen'};
+  static const _validDecoders = {'auto', 'hardware', 'software'};
+
+  DesktopStreamConfig mergeReconnect(Map<String, dynamic> json) {
+    final w = json['width'];
+    final h = json['height'];
+    final nextWidth = w is int && w >= 640 && w <= 7680 ? w : width;
+    final nextHeight = h is int && h >= 360 && h <= 4320 ? h : height;
+    final nextFps = json['fps'] is int &&
+            (json['fps'] as int) >= 15 &&
+            (json['fps'] as int) <= 240
+        ? json['fps'] as int
+        : fps;
+    final nextBitrate = json['bitrate'] is int &&
+            (json['bitrate'] as int) >= 1000 &&
+            (json['bitrate'] as int) <= 150000
+        ? json['bitrate'] as int
+        : bitrate;
+    final rawMode = json['displayMode'];
+    final nextDisplayMode =
+        rawMode is String && _validDisplayModes.contains(rawMode)
+        ? rawMode
+        : displayMode;
+    final rawDecoder = json['videoDecoder'];
+    final nextDecoder =
+        rawDecoder is String && _validDecoders.contains(rawDecoder)
+        ? rawDecoder
+        : videoDecoder;
+    return DesktopStreamConfig(
+      width: nextWidth,
+      height: nextHeight,
+      fps: nextFps,
+      bitrate: nextBitrate,
+      playHostAudio: json['playHostAudio'] is bool
+          ? json['playHostAudio'] as bool
+          : playHostAudio,
+      absoluteMouse: json['absoluteMouse'] is bool
+          ? json['absoluteMouse'] as bool
+          : absoluteMouse,
+      viewOnly: json['viewOnly'] is bool ? json['viewOnly'] as bool : viewOnly,
+      displayMode: nextDisplayMode,
+      videoDecoder: nextDecoder,
+      diagnostics: json['diagnostics'] is bool
+          ? json['diagnostics'] as bool
+          : diagnostics,
+    );
+  }
+
+  List<String> toStreamArguments(
+    String targetAddress,
+    String targetApp, {
+    bool? softwareOnlyOverride,
+  }) {
+    // A software-only X11 display can advertise an unusable VDPAU device.
+    final softwareOnly =
+        softwareOnlyOverride ??
+        (videoDecoder == 'software' ||
+            (videoDecoder == 'auto' &&
+                Platform.isLinux &&
+                Platform.environment['LIBGL_ALWAYS_SOFTWARE'] == '1'));
+    return [
+      'stream',
+      '--no-quit-after',
+      '--display-mode',
+      displayMode,
+      if (viewOnly) '--view-only',
+      '--resolution',
+      '${width}x$height',
+      '--fps',
+      '$fps',
+      '--bitrate',
+      '$bitrate',
+      playHostAudio ? '--audio-on-host' : '--no-audio-on-host',
+      absoluteMouse ? '--absolute-mouse' : '--no-absolute-mouse',
+      diagnostics ? '--performance-overlay' : '--no-performance-overlay',
+      if (softwareOnly) ...['--video-decoder', 'software'],
+      if (videoDecoder == 'hardware') ...['--video-decoder', 'hardware'],
+      '--',
+      targetAddress,
+      targetApp,
+    ];
+  }
+}
+
 /// Pairs if required and returns when the native stream window disconnects.
 /// [showPin] presents the PIN and may complete immediately. [hidePin] dismisses
 /// that presentation on success, failure, timeout or cancellation.
@@ -54,6 +163,7 @@ Future<void> connectDesktop(
   String appName = 'Desktop',
   String displayMode = 'windowed',
   String videoDecoder = 'auto',
+  bool diagnostics = false,
 }) async {
   if (_busy) throw StateError('已有连接正在进行中');
   final address = host.trim();
@@ -87,40 +197,34 @@ Future<void> connectDesktop(
       _pairing = null;
       if (pinShown) hidePin?.call();
     }
-    // A software-only X11 display can advertise an unusable VDPAU device.
-    final softwareOnly =
-        videoDecoder == 'software' ||
-        (videoDecoder == 'auto' &&
-            Platform.isLinux &&
-            Platform.environment['LIBGL_ALWAYS_SOFTWARE'] == '1');
     final targetApp = appName.trim().isEmpty ? 'Desktop' : appName.trim();
-    await _run(helper, [
-      'stream',
-      '--no-quit-after',
-      '--display-mode',
-      displayMode,
-      if (viewOnly) '--view-only',
-      '--resolution',
-      '${width}x$height',
-      '--fps',
-      '$fps',
-      '--bitrate',
-      '$bitrate',
-      playHostAudio ? '--audio-on-host' : '--no-audio-on-host',
-      absoluteMouse ? '--absolute-mouse' : '--no-absolute-mouse',
-      if (softwareOnly) ...['--video-decoder', 'software'],
-      if (videoDecoder == 'hardware') ...['--video-decoder', 'hardware'],
-      '--',
-      targetAddress,
-      targetApp,
-    ]);
+    var config = DesktopStreamConfig(
+      width: width,
+      height: height,
+      fps: fps,
+      bitrate: bitrate,
+      playHostAudio: playHostAudio,
+      absoluteMouse: absoluteMouse,
+      viewOnly: viewOnly,
+      displayMode: displayMode,
+      videoDecoder: videoDecoder,
+      diagnostics: diagnostics,
+    );
+    while (true) {
+      final reconnect = await _run(
+        helper,
+        config.toStreamArguments(targetAddress, targetApp),
+      );
+      if (reconnect == null) break;
+      config = config.mergeReconnect(reconnect);
+    }
   } finally {
     _pairing = null;
     _busy = false;
   }
 }
 
-Future<void> _run(
+Future<Map<String, dynamic>?> _run(
   File helper,
   List<String> arguments, {
   _Pairing? pairing,
@@ -137,6 +241,7 @@ Future<void> _run(
     if (pairing.stopped != null) pairing.stop(pairing.stopped!);
   }
   String? error;
+  Map<String, dynamic>? reconnect;
   var ok = false;
   var tail = '';
   try {
@@ -159,6 +264,13 @@ Future<void> _run(
             ok = true;
           } else if (line.startsWith('ERROR ')) {
             error ??= utf8.decode(base64.decode(line.substring(6)));
+          } else if (line.startsWith('RECONNECT ')) {
+            final decoded = jsonDecode(
+              utf8.decode(base64.decode(line.substring(10))),
+            );
+            if (decoded is Map<String, dynamic>) {
+              reconnect = decoded;
+            }
           } else if (line.startsWith('PIN ') &&
               onPin != null &&
               pairing?.stopped == null) {
@@ -187,6 +299,7 @@ Future<void> _run(
     if (!ok || code != 0) {
       throw StateError('桌面串流组件异常退出 ($code)\n${tail.trim()}');
     }
+    return reconnect;
   } finally {
     if (pairing != null) pairing.process = null;
     await process.stdin.close();

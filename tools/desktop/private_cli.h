@@ -3,7 +3,10 @@
 // PIN pairing, certificate pinning, app selection and streaming.
 #pragma once
 
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QTimer>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -18,6 +21,7 @@ namespace PrivateCli {
 
 // All protocol callbacks use the Qt application thread.
 static bool reportedError = false;
+static std::atomic<bool> pairingActive{false};
 
 inline void event(const QByteArray& line)
 {
@@ -44,6 +48,12 @@ inline void done()
     QCoreApplication::exit(0);
 }
 
+inline void emitReconnect(const QJsonObject& settings)
+{
+    const QByteArray json = QJsonDocument(settings).toJson(QJsonDocument::Compact);
+    event("RECONNECT " + json.toBase64());
+}
+
 inline void watchParent()
 {
     // Dart holds stdin open for the lifetime of this command. Closing the
@@ -63,7 +73,12 @@ inline void watchParent()
             quit.type = SDL_QUIT;
             SDL_PushEvent(&quit);
             QMetaObject::invokeMethod(qApp, "quit", Qt::QueuedConnection);
-            std::this_thread::sleep_for(std::chrono::seconds(5));
+            if (pairingActive.load(std::memory_order_relaxed)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            }
+            else {
+                std::this_thread::sleep_for(std::chrono::seconds(5));
+            }
             std::_Exit(1);
         }).detach();
     }
@@ -75,6 +90,7 @@ inline void start(QGuiApplication& app, GlobalCommandLineParser::ParseResult act
     auto* prefs = StreamingPreferences::get();
     app.setQuitOnLastWindowClosed(false);
     if (action == GlobalCommandLineParser::PairRequested) {
+        pairingActive.store(true, std::memory_order_relaxed);
         PairCommandLineParser parser;
         parser.parse(app.arguments());
         auto* pair = new CliPair::Launcher(parser.getHost(), parser.getPredefinedPin(), &app);
@@ -96,6 +112,7 @@ inline void start(QGuiApplication& app, GlobalCommandLineParser::ParseResult act
                          [&app, &window](QString, Session* session) {
             session->setParent(&app);
             QObject::connect(session, &Session::displayLaunchError, &app, error);
+            QObject::connect(session, &Session::reconnectRequested, &app, emitReconnect);
             QObject::connect(session, &Session::stageFailed, &app,
                              [](QString stage, int code, QString ports) {
                 error(QObject::tr("%1 failed (%2). Check ports %3.").arg(stage).arg(code).arg(ports));

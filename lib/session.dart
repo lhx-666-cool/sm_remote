@@ -94,6 +94,7 @@ class Session {
           appName: targetApp,
           displayMode: settings.displayMode.cliValue,
           videoDecoder: settings.videoDecoder.cliValue,
+          diagnostics: settings.diagnostics,
         );
       }
     } on PlatformException catch (error) {

@@ -2,7 +2,9 @@ package dev.smremote.sm_remote
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Base64
 import android.view.View
 import android.widget.Button
@@ -13,6 +15,7 @@ import com.limelight.NnStreamSettings
 import com.limelight.binding.PlatformBinding
 import com.limelight.computers.IdentityManager
 import com.limelight.nvstream.http.ComputerDetails.AddressTuple
+import com.limelight.nvstream.http.HostHttpResponseException
 import com.limelight.nvstream.http.NvHTTP
 import com.limelight.nvstream.http.PairingManager
 import com.limelight.nvstream.http.PairingManager.PairState
@@ -85,6 +88,7 @@ class SessionActivity : Activity() {
                 ByteArrayInputStream(Base64.decode(it, Base64.NO_WRAP))) as X509Certificate
         }
         val http = NvHTTP(address, 0, identity, cert, crypto)
+        http.setDeviceName(clientDeviceName())
         transport = http
         if (closed) throw InterruptedException()
         val info = http.getServerInfo(true)
@@ -93,7 +97,16 @@ class SessionActivity : Activity() {
             val pin = PairingManager.generatePinString()
             updateStatus(getString(R.string.session_pair_instructions), pin)
             val pairing = http.pairingManager
-            when (pairing.pair(info, pin)) {
+            val pairResult = try {
+                pairing.pair(info, pin)
+            } catch (e: HostHttpResponseException) {
+                when (e.errorCode) {
+                    409 -> throw SetupError("pairing_busy", "主机上已有未完成的配对请求，请稍后重试或在主机端取消旧请求。")
+                    503 -> throw SetupError("pairing_busy", "主机待处理的配对请求过多，请在主机端清理后重试。")
+                    else -> throw SetupError("pairing_failed", "配对被主机拒绝（${e.errorCode}），请重试。")
+                }
+            }
+            when (pairResult) {
                 PairState.PAIRED -> Unit
                 PairState.PIN_WRONG -> throw SetupError("pin_wrong", "配对码不正确，请重试。")
                 PairState.ALREADY_IN_PROGRESS -> throw SetupError("pairing_busy", "主机正在处理另一项配对请求。")
@@ -185,6 +198,34 @@ class SessionActivity : Activity() {
         transport?.cancel()
         worker.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun clientDeviceName(): String {
+        val candidates = listOf(
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
+                    Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME)
+                } else {
+                    null
+                }
+            }.getOrNull(),
+            runCatching {
+                val brand = Build.MANUFACTURER?.trim().orEmpty()
+                val model = Build.MODEL?.trim().orEmpty()
+                when {
+                    model.isEmpty() -> brand
+                    brand.isEmpty() || model.startsWith(brand, ignoreCase = true) -> model
+                    else -> "$brand $model"
+                }
+            }.getOrNull(),
+        )
+        for (raw in candidates) {
+            val clean = raw?.replace(Regex("[\\x00-\\x1f\\x7f]"), "")?.trim().orEmpty()
+            if (clean.isNotEmpty() && !clean.equals("roth", ignoreCase = true)) {
+                return clean
+            }
+        }
+        return "SM Remote Android"
     }
 
     private class SetupError(val code: String, message: String) : IOException(message)

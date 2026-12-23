@@ -273,12 +273,12 @@ class _HostPageState extends State<HostPage> {
     });
     try {
       await action();
-      if (mounted && _host.running) await _refresh();
     } catch (error) {
       if (mounted) {
         setState(() => _error = error is StateError ? error.message : '$error');
       }
     } finally {
+      if (mounted && _host.running) await _refresh();
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -287,15 +287,20 @@ class _HostPageState extends State<HostPage> {
     if (_busy || _approving) return;
     _approving = true;
     try {
-      final pin = await showDialog<String>(
+      final result = await showDialog<({String pin, String name})>(
         context: context,
         builder: (_) => _PinDialog(peer: peer),
       );
-      if (!mounted || pin == null || !_host.running) return;
-      await _action(() => _host.approve(peer.id, pin, peer.name));
+      if (!mounted || result == null || !_host.running) return;
+      await _action(() => _host.approve(peer.id, result.pin, result.name));
     } finally {
       _approving = false;
     }
+  }
+
+  Future<void> _cancelPending(HostPeer peer) async {
+    if (_busy || !_host.running) return;
+    await _action(() => _host.cancelPairing(peer.id));
   }
 
   Future<void> _revoke(HostPeer peer) async {
@@ -580,10 +585,26 @@ class _HostPageState extends State<HostPage> {
                             leading: const Icon(Icons.devices_rounded, color: _accent),
                             title: Text(peer.name),
                             subtitle: peer.address == null ? null : Text(peer.address!),
-                            trailing: FilledButton(
-                              style: FilledButton.styleFrom(backgroundColor: _accent),
-                              onPressed: _busy ? null : () => _approve(peer),
-                              child: const Text('输入配对码'),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                TextButton(
+                                  onPressed: _busy
+                                      ? null
+                                      : () => _cancelPending(peer),
+                                  child: const Text('忽略'),
+                                ),
+                                const SizedBox(width: 4),
+                                FilledButton(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: _accent,
+                                  ),
+                                  onPressed: _busy
+                                      ? null
+                                      : () => _approve(peer),
+                                  child: const Text('输入配对码'),
+                                ),
+                              ],
                             ),
                           ),
                       ],
@@ -870,6 +891,28 @@ class _PinDialog extends StatefulWidget {
 
 class _PinDialogState extends State<_PinDialog> {
   String _pin = '';
+  late final TextEditingController _nameController = TextEditingController(
+    text: widget.peer.name.trim().toLowerCase() == 'roth'
+        ? (widget.peer.address ?? '远程设备')
+        : widget.peer.name,
+  );
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  bool get _canSubmit {
+    final name = _nameController.text.trim();
+    return _pin.length == 4 && name.isNotEmpty && name.length <= 64;
+  }
+
+  void _submit() {
+    if (!_canSubmit) return;
+    Navigator.pop(context, (pin: _pin, name: _nameController.text.trim()));
+  }
+
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: const Text('批准配对请求'),
@@ -877,7 +920,18 @@ class _PinDialogState extends State<_PinDialog> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('输入“${widget.peer.name}”显示的四位配对码。'),
+        Text(
+          '输入“${widget.peer.name}”${widget.peer.address == null ? '' : ' (${widget.peer.address})'}显示的四位配对码。',
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _nameController,
+          decoration: const InputDecoration(
+            labelText: '设备名称',
+            hintText: '用于标识此已授权设备',
+          ),
+          onChanged: (_) => setState(() {}),
+        ),
         const SizedBox(height: 8),
         TextField(
           autofocus: true,
@@ -886,9 +940,7 @@ class _PinDialogState extends State<_PinDialog> {
           inputFormatters: [FilteringTextInputFormatter.digitsOnly],
           decoration: const InputDecoration(labelText: '四位配对码'),
           onChanged: (pin) => setState(() => _pin = pin),
-          onSubmitted: (_) {
-            if (_pin.length == 4) Navigator.pop(context, _pin);
-          },
+          onSubmitted: (_) => _submit(),
         ),
       ],
     ),
@@ -898,7 +950,7 @@ class _PinDialogState extends State<_PinDialog> {
         child: const Text('取消'),
       ),
       FilledButton(
-        onPressed: _pin.length == 4 ? () => Navigator.pop(context, _pin) : null,
+        onPressed: _canSubmit ? _submit : null,
         child: const Text('确认配对'),
       ),
     ],
