@@ -107,7 +107,6 @@ class HostRuntime extends ChangeNotifier {
         flush: true,
       );
       final config = _file(launch.state, 'sunshine.conf');
-      final hostName = Platform.localHostname.replaceAll(RegExp(r'[^a-zA-Z0-9_.-]'), '-');
       await config.writeAsString('''
 port = $basePort
 address_family = ipv4
@@ -121,7 +120,7 @@ credentials_file = api.json
 cert = server.crt
 pkey = server.key
 log_path = sunshine.log
-${settings.sunshineOptions('SM Remote ($hostName)')}
+${settings.sunshineOptions()}
 install_steam_audio_drivers = disabled
 ''', flush: true);
       _checkWanted();

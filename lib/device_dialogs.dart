@@ -107,6 +107,7 @@ class _AddDeviceDialogState extends State<AddDeviceDialog> {
     final name = _name.text.trim();
     final device = Device(
       name: name.isEmpty ? host : name,
+      hasCustomName: name.isNotEmpty,
       host: host,
       port: port,
       os: _os,
@@ -332,7 +333,7 @@ class _AddDeviceDialogState extends State<AddDeviceDialog> {
                             textInputAction: TextInputAction.done,
                             decoration: const InputDecoration(
                               labelText: '设备名称（可选）',
-                              hintText: '留空时显示主机地址',
+                              hintText: '留空跟随被控端名称',
                               filled: true,
                               fillColor: Color(0xfff4f6f9),
                               border: OutlineInputBorder(
@@ -511,6 +512,61 @@ class _DiscoveredTile extends StatelessWidget {
   }
 }
 
+class RenameDeviceDialog extends StatefulWidget {
+  const RenameDeviceDialog({required this.device, super.key});
+
+  final Device device;
+
+  @override
+  State<RenameDeviceDialog> createState() => _RenameDeviceDialogState();
+}
+
+class _RenameDeviceDialogState extends State<RenameDeviceDialog> {
+  final _name = GlobalKey<FormFieldState<String>>();
+
+  void _save() {
+    final field = _name.currentState!;
+    if (field.validate()) Navigator.pop(context, field.value!.trim());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('修改被控端名称'),
+      scrollable: true,
+      content: SizedBox(
+        width: 360,
+        child: TextFormField(
+          key: _name,
+          initialValue: widget.device.name,
+          autofocus: true,
+          selectAllOnFocus: true,
+          decoration: InputDecoration(
+            labelText: '显示名称',
+            helperText: '仅在此控制端显示。\n跟随被控端时显示「${widget.device.defaultName}」',
+            helperMaxLines: 3,
+          ),
+          validator: (value) =>
+              value == null || value.trim().isEmpty ? '请输入显示名称' : null,
+          onFieldSubmitted: (_) => _save(),
+        ),
+      ),
+      actions: [
+        if (widget.device.hasCustomName)
+          TextButton(
+            onPressed: () => Navigator.pop(context, ''),
+            child: const Text('跟随被控端名称'),
+          ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(onPressed: _save, child: const Text('保存')),
+      ],
+    );
+  }
+}
+
 class EditDeviceDialog extends StatefulWidget {
   const EditDeviceDialog({
     required this.device,
@@ -555,7 +611,10 @@ class _EditDeviceDialogState extends State<EditDeviceDialog> {
             children: [
               TextFormField(
                 controller: _name,
-                decoration: const InputDecoration(labelText: '设备名称'),
+                decoration: const InputDecoration(
+                  labelText: '设备名称',
+                  helperText: '修改后仅在此控制端显示',
+                ),
                 validator: (value) =>
                     value == null || value.trim().isEmpty ? '请输入设备名称' : null,
               ),
@@ -633,10 +692,11 @@ class _EditDeviceDialogState extends State<EditDeviceDialog> {
             if (!_form.currentState!.validate()) return;
             final mac = Device.normalizeMac(_mac.text);
             final port = Device.normalizePort(_port.text);
+            final name = _name.text.trim();
             Navigator.pop(
               context,
               widget.device.copyWith(
-                name: _name.text.trim(),
+                name: name == widget.device.name ? null : name,
                 port: port,
                 os: _os,
                 macAddress: mac,

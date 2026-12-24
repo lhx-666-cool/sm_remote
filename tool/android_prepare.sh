@@ -41,6 +41,7 @@ moonlight_diff() {
 
 # Only replace a checkout whose full diff matches a shipped patch.
 previous_patches=(
+    dad66e8b330fecc12d3506c84f52085889d80237e54b389a187cdd4bbef1907d
     ab6c951e4ba78c4fd8d856b482bb863add7fd2b135617c7ee8e1a12853ad4871
     b5cbaf8d18b62eb7c038050877a690425c09833b11c91c4e2aa66f39b0021877
     01bf437d72f5f8b142c3f5bbec75d77ffd57476968d5a4bbd17c04f48a7701f5

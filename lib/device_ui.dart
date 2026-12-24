@@ -19,8 +19,6 @@ class DeviceHome extends StatefulWidget {
     required this.onRemove,
     required this.onConnect,
     this.onUpdate,
-    this.onLaunchApp,
-    this.onView,
     this.onHost,
     this.hostStatus,
     this.onSettings,
@@ -32,9 +30,14 @@ class DeviceHome extends StatefulWidget {
   final Future<void> Function(Device) onAdd;
   final Future<void> Function(Device updated, {String? previousKey})? onUpdate;
   final Future<void> Function(Device) onRemove;
-  final Future<void> Function(Device) onConnect;
-  final Future<void> Function(Device, String appName)? onLaunchApp;
-  final Future<void> Function(Device)? onView;
+  // The future covers the entire session, including toolbar reconnects.
+  final Future<void> Function(
+    Device device, {
+    required String appName,
+    required bool viewOnly,
+    required ValueChanged<bool> onStreamingChanged,
+  })
+  onConnect;
   final VoidCallback? onHost;
   final Listenable? hostStatus;
   final bool Function()? hostEnabled;
@@ -44,7 +47,7 @@ class DeviceHome extends StatefulWidget {
   State<DeviceHome> createState() => _DeviceHomeState();
 }
 
-enum _Action { add, edit, remove, connect, settings, apps }
+enum _Action { add, edit, remove, connect, streaming, settings, apps }
 
 enum _DetailCommand { edit, wake, refresh, remove }
 
@@ -124,7 +127,7 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
   }
 
   Future<void> _refresh() async {
-    if (_action == _Action.connect) return;
+    if (_action == _Action.connect || _action == _Action.streaming) return;
     await Future.wait([for (final device in widget.devices) _probe(device)]);
   }
 
@@ -162,7 +165,10 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
       _pending.remove(key);
     });
     if (details != null && widget.onUpdate != null) {
-      _maybeEnrichDevice(device, details);
+      final current = widget.devices
+          .where((d) => d.targetKey == key)
+          .firstOrNull;
+      if (current != null) _maybeEnrichDevice(current, details);
     }
   }
 
@@ -176,13 +182,15 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
         nextMac != device.macAddress ||
         nextHostname != device.lastSeenHostname) {
       unawaited(
-        widget.onUpdate!(
-          device.copyWith(
-            os: inferredOs,
-            macAddress: nextMac,
-            lastSeenHostname: nextHostname,
-          ),
-        ).catchError((_) {}),
+        widget
+            .onUpdate!(
+              device.copyWith(
+                os: inferredOs,
+                macAddress: nextMac,
+                lastSeenHostname: nextHostname,
+              ),
+            )
+            .catchError((_) {}),
       );
     }
   }
@@ -243,88 +251,88 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
     }
   });
 
+  Future<void> _rename(Device device) => _runModalAction(_Action.edit, () async {
+    final name = await showDialog<String>(
+      context: context,
+      builder: (_) => RenameDeviceDialog(device: device),
+    );
+    if (!mounted || name == null || name == device.name) return;
+    final current = widget.devices
+        .where((d) => d.targetKey == device.targetKey)
+        .firstOrNull;
+    if (current != null) await widget.onUpdate!(current.copyWith(name: name));
+  }, errorPrefix: '改名失败：');
+
   Future<void> _edit(Device device) {
     if (widget.onUpdate == null) return Future.value();
-    return _runModalAction(
-      _Action.edit,
-      () async {
-        final edited = await showDialog<Device>(
-          context: context,
-          builder: (_) => EditDeviceDialog(
-            device: device,
-            exists: (host, port) => widget.devices.any(
-              (d) =>
-                  d.host.toLowerCase() == host.toLowerCase() && d.port == port,
-            ),
+    return _runModalAction(_Action.edit, () async {
+      final edited = await showDialog<Device>(
+        context: context,
+        builder: (_) => EditDeviceDialog(
+          device: device,
+          exists: (host, port) => widget.devices.any(
+            (d) => d.host.toLowerCase() == host.toLowerCase() && d.port == port,
           ),
-        );
-        if (edited == null || !mounted) return;
-        final oldKey = device.targetKey;
-        final newKey = edited.targetKey;
-        await widget.onUpdate!(edited, previousKey: oldKey);
-        if (mounted && oldKey != newKey) {
-          setState(() {
-            if (_selected == oldKey) _selected = newKey;
-            _health.remove(oldKey);
-            _probes.remove(oldKey);
-            _pending.remove(oldKey);
-          });
-          unawaited(_probe(edited));
-        }
-      },
-      errorPrefix: '保存失败：',
-    );
+        ),
+      );
+      if (edited == null || !mounted) return;
+      final oldKey = device.targetKey;
+      final newKey = edited.targetKey;
+      await widget.onUpdate!(edited, previousKey: oldKey);
+      if (mounted && oldKey != newKey) {
+        setState(() {
+          if (_selected == oldKey) _selected = newKey;
+          _health.remove(oldKey);
+          _probes.remove(oldKey);
+          _pending.remove(oldKey);
+        });
+        unawaited(_probe(edited));
+      }
+    }, errorPrefix: '保存失败：');
   }
 
-  Future<void> _openDeviceStreamSettings(Device device) => _runModalAction(
-    _Action.settings,
-    () async {
-      try {
-        final global = await StreamSettings.load();
-        if (!mounted) return;
-        final initial = device.streamOverride ?? global;
-        await showDialog<bool>(
-          context: context,
-          barrierDismissible: false,
-          builder: (_) => StreamSettingsDialog(
-            initial: initial,
-            deviceName: device.name,
-            hasDeviceOverride: device.streamOverride != null,
-            onResetToGlobal: widget.onUpdate == null
-                ? null
-                : () => widget.onUpdate!(
-                    device.copyWith(clearStreamOverride: true),
-                  ),
-            onSaveOverride: widget.onUpdate == null
-                ? null
-                : (next) => widget.onUpdate!(
-                    device.copyWith(streamOverride: next),
-                  ),
-          ),
-        );
-      } on Exception {
-        if (mounted) _showSnackBar('暂时无法读取串流设置');
-      }
-    },
-  );
+  Future<void> _openDeviceStreamSettings(Device device) =>
+      _runModalAction(_Action.settings, () async {
+        try {
+          final global = await StreamSettings.load();
+          if (!mounted) return;
+          final initial = device.streamOverride ?? global;
+          await showDialog<bool>(
+            context: context,
+            barrierDismissible: false,
+            builder: (_) => StreamSettingsDialog(
+              initial: initial,
+              deviceName: device.name,
+              hasDeviceOverride: device.streamOverride != null,
+              onResetToGlobal: widget.onUpdate == null
+                  ? null
+                  : () => widget.onUpdate!(
+                      device.copyWith(clearStreamOverride: true),
+                    ),
+              onSaveOverride: widget.onUpdate == null
+                  ? null
+                  : (next) =>
+                        widget.onUpdate!(device.copyWith(streamOverride: next)),
+            ),
+          );
+        } on Exception {
+          if (mounted) _showSnackBar('暂时无法读取串流设置');
+        }
+      });
 
   Future<void> _addQuickApp(Device device) {
     if (widget.onUpdate == null) return Future.value();
-    return _runModalAction(
-      _Action.apps,
-      () async {
-        final app = await showDialog<QuickApp>(
-          context: context,
-          builder: (_) => AddQuickAppDialog(existing: device.quickApps),
+    return _runModalAction(_Action.apps, () async {
+      final app = await showDialog<QuickApp>(
+        context: context,
+        builder: (_) => AddQuickAppDialog(existing: device.quickApps),
+      );
+      if (app != null && mounted) {
+        await widget.onUpdate!(
+          device.copyWith(quickApps: [...device.quickApps, app]),
         );
-        if (app != null && mounted) {
-          await widget.onUpdate!(
-            device.copyWith(quickApps: [...device.quickApps, app]),
-          );
-        }
-      },
-      errorPrefix: '添加快速启动失败：',
-    );
+      }
+    }, errorPrefix: '添加快速启动失败：');
   }
 
   Future<void> _removeQuickApp(Device device, QuickApp app) {
@@ -359,32 +367,28 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
   Future<void> _remove(Device device) {
     if (_action != null) return Future.value();
     _selected = device.targetKey;
-    return _runModalAction(
-      _Action.remove,
-      () async {
-        final confirmed = await showDialog<bool>(
-          context: context,
-          builder: (dialog) => AlertDialog(
-            title: const Text('移除设备？'),
-            content: Text('将“${device.name}”从本机的设备列表中移除。之后可以通过地址重新添加。'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialog, false),
-                child: const Text('取消'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(dialog, true),
-                child: const Text('移除'),
-              ),
-            ],
-          ),
-        );
-        if (!mounted || confirmed != true) return;
-        await widget.onRemove(device);
-        if (mounted) setState(() => _selected = null);
-      },
-      errorPrefix: '移除失败：',
-    );
+    return _runModalAction(_Action.remove, () async {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('移除设备？'),
+          content: Text('将“${device.name}”从本机的设备列表中移除。之后可以通过地址重新添加。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('移除'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+      await widget.onRemove(device);
+      if (mounted) setState(() => _selected = null);
+    }, errorPrefix: '移除失败：');
   }
 
   Future<void> _connect(
@@ -398,30 +402,47 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
       _action = _Action.connect;
       _error = null;
     });
-    try {
-      if (viewOnly && widget.onView != null) {
-        await widget.onView!(device);
-      } else if (appName != 'Desktop' && widget.onLaunchApp != null) {
-        await widget.onLaunchApp!(device, appName);
-      } else {
-        await widget.onConnect(device);
-      }
-      if (mounted && widget.onUpdate != null) {
-        final latest = widget.devices
-            .where((d) => d.targetKey == device.targetKey)
-            .firstOrNull;
-        if (latest != null) {
-          unawaited(
-            widget.onUpdate!(
-              latest.copyWith(
-                lastConnectedAt: DateTime.now().millisecondsSinceEpoch,
-              ),
-            ).catchError((_) {}),
-          );
+    var connected = false;
+    void onStreamingChanged(bool streaming) {
+      if (!mounted) return;
+      setState(() {
+        _action = streaming ? _Action.streaming : _Action.connect;
+        if (streaming) {
+          // A pre-connection probe may still return an obsolete offline result.
+          _pending.remove(device.targetKey);
+          _health[device.targetKey] = DeviceHealth.online;
         }
+      });
+      if (!streaming || connected) return;
+      connected = true;
+      final latest = widget.devices
+          .where((d) => d.targetKey == device.targetKey)
+          .firstOrNull;
+      if (latest != null && widget.onUpdate != null) {
+        unawaited(
+          widget
+              .onUpdate!(
+                latest.copyWith(
+                  lastConnectedAt: DateTime.now().millisecondsSinceEpoch,
+                ),
+              )
+              .catchError((_) {}),
+        );
       }
+    }
+
+    try {
+      await widget.onConnect(
+        device,
+        appName: appName,
+        viewOnly: viewOnly,
+        onStreamingChanged: onStreamingChanged,
+      );
     } catch (e) {
-      if (mounted) setState(() => _error = '连接失败：${_errorMessage(e)}');
+      if (mounted) {
+        final message = connected ? '串流中断' : '连接失败';
+        setState(() => _error = '$message：${_errorMessage(e)}');
+      }
     } finally {
       if (mounted) {
         setState(() => _action = null);
@@ -431,7 +452,8 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
   }
 
   void _showSnackBar(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _copyText(String value, String toast) async {
@@ -561,7 +583,10 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
     final status = widget.hostStatus;
     return status == null
         ? destination()
-        : ListenableBuilder(listenable: status, builder: (_, _) => destination());
+        : ListenableBuilder(
+            listenable: status,
+            builder: (_, _) => destination(),
+          );
   }
 
   void _showHelp() => showDialog<void>(
@@ -814,17 +839,13 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
     final health = _health[device.targetKey] ?? DeviceHealth.checking;
     final probe = _probes[device.targetKey];
     final connecting = _action == _Action.connect;
+    final streaming = _action == _Action.streaming;
     final busy = _action != null;
     final isOnline = health == DeviceHealth.online;
     return ListView(
       primary: false,
       key: PageStorageKey<String>('detail-${device.targetKey}'),
-      padding: EdgeInsets.fromLTRB(
-        wide ? 32 : 16,
-        18,
-        wide ? 32 : 16,
-        32,
-      ),
+      padding: EdgeInsets.fromLTRB(wide ? 32 : 16, 18, wide ? 32 : 16, 32),
       children: [
         Row(
           children: [
@@ -841,11 +862,24 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
             StatusChip(health, latencyMs: probe?.latencyMs),
             const SizedBox(width: 10),
             Expanded(
-              child: Text(
-                device.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppStyles.pageHeading,
+              child: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      device.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppStyles.pageHeading,
+                    ),
+                  ),
+                  if (widget.onUpdate != null)
+                    IconButton(
+                      tooltip: '修改被控端名称',
+                      onPressed: busy ? null : () => _rename(device),
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                      color: AppColors.accent,
+                    ),
+                ],
               ),
             ),
             PopupMenuButton<_DetailCommand>(
@@ -941,10 +975,18 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
                             const MiniSpinner(),
                             const SizedBox(width: 8),
                           ],
+                          if (streaming) ...[
+                            const Icon(Icons.check_circle_outline, size: 20),
+                            const SizedBox(width: 8),
+                          ],
                           Flexible(
-                            child: Text(connecting ? '正在连接…' : '进入桌面'),
+                            child: Text(switch (_action) {
+                              _Action.connect => '正在连接…',
+                              _Action.streaming => '已连接',
+                              _ => '进入桌面',
+                            }),
                           ),
-                          if (!connecting)
+                          if (!connecting && !streaming)
                             const Icon(Icons.chevron_right_rounded, size: 20),
                         ],
                       ),
@@ -954,18 +996,16 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
               ),
               Row(
                 children: [
-                  if (widget.onView != null) ...[
-                    Expanded(
-                      child: IconCell(
-                        icon: Icons.ondemand_video_outlined,
-                        label: '观看模式',
-                        onTap: busy
-                            ? null
-                            : () => _connect(device, viewOnly: true),
-                      ),
+                  Expanded(
+                    child: IconCell(
+                      icon: Icons.ondemand_video_outlined,
+                      label: '观看模式',
+                      onTap: busy
+                          ? null
+                          : () => _connect(device, viewOnly: true),
                     ),
-                    const StripDivider(),
-                  ],
+                  ),
+                  const StripDivider(),
                   Expanded(
                     child: IconCell(
                       icon: Icons.tune_rounded,
@@ -1174,12 +1214,14 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
                       ? '独立 · ${device.streamOverride!.summary}'
                       : '跟随全局设置',
                 ),
-                if (probe != null) ...[
+                if (streaming || probe != null) ...[
                   const Divider(height: 1, color: AppColors.line),
                   InfoRow(
                     icon: Icons.sensors_rounded,
                     label: '主机状态',
-                    value: probe.busy ? '正在串流中' : '空闲 · 可连接',
+                    value: streaming || probe?.busy == true
+                        ? '正在串流中'
+                        : '空闲 · 可连接',
                   ),
                 ],
                 if (device.lastConnectedAt case final int connectedAt) ...[

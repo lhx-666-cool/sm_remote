@@ -127,6 +127,7 @@ class SessionActivity : Activity() {
         return Intent(this, Game::class.java).apply {
             // Forward the original result recipient, so Flutter waits for Game to finish.
             addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT)
+            putExtra(NnStreamSettings.STREAM_STATUS, NnStreamSettings.streamStatus(this@SessionActivity.intent))
             NnStreamSettings.readFrom(this@SessionActivity.intent).writeTo(this)
             putExtra(NnStreamSettings.HOST_NAME,
                 this@SessionActivity.intent.getStringExtra(NnStreamSettings.HOST_NAME))

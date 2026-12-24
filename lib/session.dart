@@ -15,8 +15,9 @@ class Session {
   Future<void> connect(
     NavigatorState navigator,
     Device device, {
-    bool viewOnly = false,
-    String appName = 'Desktop',
+    required bool viewOnly,
+    required String appName,
+    required ValueChanged<bool> onStreamingChanged,
   }) async {
     if (_active) throw StateError('已有连接正在进行');
     _active = true;
@@ -31,6 +32,11 @@ class Session {
       final settings = device.streamOverride ?? await StreamSettings.load();
       final targetApp = appName.trim().isEmpty ? 'Desktop' : appName.trim();
       if (Platform.isAndroid) {
+        _native.setMethodCallHandler((call) async {
+          if (call.method == 'streamingChanged') {
+            onStreamingChanged(call.arguments as bool);
+          }
+        });
         await _native.invokeMethod<void>('connect', {
           'host': device.host,
           'port': device.port,
@@ -83,6 +89,7 @@ class Session {
             unawaited(navigator.push(route));
           },
           hidePin: hidePin,
+          onStreamingChanged: onStreamingChanged,
           port: device.port,
           width: settings.width,
           height: settings.height,
@@ -100,6 +107,7 @@ class Session {
     } on PlatformException catch (error) {
       throw Exception(error.message ?? '连接失败');
     } finally {
+      if (Platform.isAndroid) _native.setMethodCallHandler(null);
       hidePin();
       _active = false;
     }

@@ -70,6 +70,11 @@ class HostSettings {
     this.quickApps = const [],
   });
 
+  static final defaultName =
+      'SM Remote (${Platform.localHostname.replaceAll(RegExp(r'[^a-zA-Z0-9_.-]'), '-')})';
+
+  String get displayName => name.isEmpty ? defaultName : name;
+
   static const defaultPort = 47989;
   static const minPort = 1030;
   static const maxPort = 65500;
@@ -267,10 +272,10 @@ class HostSettings {
     ],
   });
 
-  String sunshineOptions(String fallbackName) {
+  String sunshineOptions() {
     String flag(bool value) => value ? 'enabled' : 'disabled';
     final entries = {
-      'sunshine_name': name.isEmpty ? fallbackName : name,
+      'sunshine_name': displayName,
       if (capture.isNotEmpty) 'capture': capture,
       if (outputName.isNotEmpty) 'output_name': outputName,
       if (encoder.isNotEmpty) 'encoder': encoder,

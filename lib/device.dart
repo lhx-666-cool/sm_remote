@@ -110,6 +110,7 @@ class Device {
   const Device({
     required this.name,
     required this.host,
+    bool? hasCustomName,
     this.port = defaultPort,
     this.os = DeviceOs.unknown,
     this.macAddress,
@@ -117,12 +118,13 @@ class Device {
     this.quickApps = const [],
     this.streamOverride,
     this.lastConnectedAt,
-  });
+  }) : hasCustomName = hasCustomName ?? name != (lastSeenHostname ?? host);
 
   static const defaultPort = 47989;
 
   final String name;
   final String host;
+  final bool hasCustomName;
   final int port;
   final DeviceOs os;
   final String? macAddress;
@@ -131,6 +133,7 @@ class Device {
   final StreamSettings? streamOverride;
   final int? lastConnectedAt;
 
+  String get defaultName => lastSeenHostname ?? host;
   String get targetKey => '$host:$port';
   String get displayAddress => port == defaultPort ? host : '$host:$port';
 
@@ -192,6 +195,8 @@ class Device {
     }
   }
 
+  /// A non-empty [name] sets a local alias. An empty name resumes tracking
+  /// the last advertised hostname, falling back to the address while offline.
   Device copyWith({
     String? name,
     String? host,
@@ -204,19 +209,26 @@ class Device {
     StreamSettings? streamOverride,
     bool clearStreamOverride = false,
     int? lastConnectedAt,
-  }) => Device(
-    name: name ?? this.name,
-    host: host ?? this.host,
-    port: port ?? this.port,
-    os: os ?? this.os,
-    macAddress: clearMacAddress ? null : (macAddress ?? this.macAddress),
-    lastSeenHostname: lastSeenHostname ?? this.lastSeenHostname,
-    quickApps: quickApps ?? this.quickApps,
-    streamOverride: clearStreamOverride
-        ? null
-        : (streamOverride ?? this.streamOverride),
-    lastConnectedAt: lastConnectedAt ?? this.lastConnectedAt,
-  );
+  }) {
+    final label = name?.trim();
+    final custom = label == null ? hasCustomName : label.isNotEmpty;
+    final address = host ?? this.host;
+    final hostname = lastSeenHostname ?? this.lastSeenHostname;
+    return Device(
+      name: custom ? (label ?? this.name) : (hostname ?? address),
+      hasCustomName: custom,
+      host: address,
+      port: port ?? this.port,
+      os: os ?? this.os,
+      macAddress: clearMacAddress ? null : (macAddress ?? this.macAddress),
+      lastSeenHostname: hostname,
+      quickApps: quickApps ?? this.quickApps,
+      streamOverride: clearStreamOverride
+          ? null
+          : (streamOverride ?? this.streamOverride),
+      lastConnectedAt: lastConnectedAt ?? this.lastConnectedAt,
+    );
+  }
 
   Future<bool> isReachable() async => (await probe()).online;
 
@@ -280,6 +292,7 @@ class Device {
   Map<String, Object?> toJson() => {
     'name': name,
     'host': host,
+    'hasCustomName': hasCustomName,
     if (port != defaultPort) 'port': port,
     if (os != DeviceOs.unknown) 'os': os.id,
     if (macAddress != null) 'macAddress': macAddress,
@@ -305,6 +318,11 @@ class Device {
       return Device(
         name: name.trim(),
         host: normalizeHost(host),
+        // Older records infer the choice once from the previous hostname.
+        hasCustomName: switch (map['hasCustomName']) {
+          final bool value => value,
+          _ => null,
+        },
         port: rawPort is int && rawPort >= 1 && rawPort <= 65535
             ? rawPort
             : defaultPort,

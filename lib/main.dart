@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
+import 'autostart.dart';
 import 'device.dart';
 import 'desktop_lifecycle.dart';
 import 'device_ui.dart';
@@ -13,7 +14,7 @@ import 'host_ui.dart';
 import 'session.dart';
 import 'stream_settings.dart';
 
-void main([List<String> args = const []]) =>
+void main(List<String> args) =>
     runApp(MainApp(autostart: args.contains('--autostart')));
 
 class MainApp extends StatelessWidget {
@@ -81,16 +82,33 @@ class _LibraryState extends State<_Library> {
           );
         }
       });
+      if (Platform.isLinux && !widget.autostart) {
+        unawaited(
+          AutoStart.repairLinuxEntry().catchError((Object error) {
+            _startupError('修复开机自启失败：$error');
+          }),
+        );
+      }
       unawaited(_maybeAutoStartHost(host));
     }
     _load();
   }
 
+  void _startupError(String message) {
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
   Future<void> _maybeAutoStartHost(HostRuntime host) async {
-    final settings = await HostSettings.load();
-    if (!mounted) return;
-    if (widget.autostart || settings.autoStartHost) {
-      unawaited(host.start().catchError((_) {}));
+    try {
+      if (!widget.autostart && !(await HostSettings.load()).autoStartHost) {
+        return;
+      }
+      if (mounted) await host.start();
+    } catch (error) {
+      _startupError('自动开启被控失败：${host.lastError ?? error}');
     }
   }
 
@@ -188,11 +206,19 @@ class _LibraryState extends State<_Library> {
         (current) =>
             current.where((d) => d.targetKey != device.targetKey).toList(),
       ),
-      onConnect: (device) => _session.connect(Navigator.of(context), device),
-      onLaunchApp: (device, appName) =>
-          _session.connect(Navigator.of(context), device, appName: appName),
-      onView: (device) =>
-          _session.connect(Navigator.of(context), device, viewOnly: true),
+      onConnect:
+          (
+            device, {
+            required appName,
+            required viewOnly,
+            required onStreamingChanged,
+          }) => _session.connect(
+            Navigator.of(context),
+            device,
+            appName: appName,
+            viewOnly: viewOnly,
+            onStreamingChanged: onStreamingChanged,
+          ),
       onSettings: _openSettings,
       hostStatus: _host,
       hostEnabled: () => _host?.running ?? false,

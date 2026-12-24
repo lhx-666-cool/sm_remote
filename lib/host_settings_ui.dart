@@ -150,17 +150,19 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
                               widget.running
                                   ? '保存后不会中断当前会话。停止并重新开启被控后生效。'
                                   : '保存后，下次开启被控时生效。',
-                              style: const TextStyle(
-                                color: _ink,
-                                fontSize: 13,
-                              ),
+                              style: const TextStyle(color: _ink, fontSize: 13),
                             ),
                           ),
                         ],
                       ),
                     ),
                     _section('设备与画面', [
-                      _text('设备名称', _name, hint: '留空使用计算机名称'),
+                      _text(
+                        '被控端名称',
+                        _name,
+                        hint: HostSettings.defaultName,
+                        help: '控制端发现本机时显示的名称，留空使用默认名称。',
+                      ),
                       if (captureOptions.length > 1)
                         _choices(
                           '捕获方式',

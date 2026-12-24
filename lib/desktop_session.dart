@@ -152,6 +152,7 @@ Future<void> connectDesktop(
   String host,
   Future<void> Function(String pin) showPin, {
   void Function()? hidePin,
+  required void Function(bool) onStreamingChanged,
   int port = 47989,
   required int width,
   required int height,
@@ -214,6 +215,7 @@ Future<void> connectDesktop(
       final reconnect = await _run(
         helper,
         config.toStreamArguments(targetAddress, targetApp),
+        onStreamingChanged: onStreamingChanged,
       );
       if (reconnect == null) break;
       config = config.mergeReconnect(reconnect);
@@ -229,6 +231,7 @@ Future<Map<String, dynamic>?> _run(
   List<String> arguments, {
   _Pairing? pairing,
   Future<void> Function(String)? onPin,
+  void Function(bool)? onStreamingChanged,
 }) async {
   final process = await Process.start(
     helper.path,
@@ -262,6 +265,8 @@ Future<Map<String, dynamic>?> _run(
         .forEach((line) {
           if (line == 'OK') {
             ok = true;
+          } else if (line == 'CONNECTED') {
+            onStreamingChanged?.call(true);
           } else if (line.startsWith('ERROR ')) {
             error ??= utf8.decode(base64.decode(line.substring(6)));
           } else if (line.startsWith('RECONNECT ')) {
@@ -270,6 +275,7 @@ Future<Map<String, dynamic>?> _run(
             );
             if (decoded is Map<String, dynamic>) {
               reconnect = decoded;
+              onStreamingChanged?.call(false);
             }
           } else if (line.startsWith('PIN ') &&
               onPin != null &&

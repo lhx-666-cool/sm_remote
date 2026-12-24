@@ -2,6 +2,10 @@ package dev.smremote.sm_remote
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.ResultReceiver
 import com.limelight.NnStreamSettings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -46,8 +50,16 @@ class MainActivity : FlutterActivity() {
                 val pointerSpeed = (args?.get("pointerSpeed") as? Number)?.toFloat() ?: 1.0f
                 pending = result
                 try {
+                    val status = object : ResultReceiver(Handler(Looper.getMainLooper())) {
+                        override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
+                            if (pending === result) {
+                                channel?.invokeMethod("streamingChanged", resultCode == Activity.RESULT_OK)
+                            }
+                        }
+                    }
                     val session = Intent(this, SessionActivity::class.java).putExtra("host", host)
                         .putExtra("port", port)
+                        .putExtra(NnStreamSettings.STREAM_STATUS, status)
                         .putExtra(NnStreamSettings.HOST_NAME, hostName)
                         .putExtra(NnStreamSettings.APP_NAME, appName)
                         .putExtra(NnStreamSettings.ABSOLUTE_MOUSE, args?.get("absoluteMouse") as? Boolean ?: false)

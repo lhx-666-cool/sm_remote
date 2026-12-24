@@ -34,7 +34,7 @@ class _HostPageState extends State<HostPage> {
   bool _launchOnBoot = false;
   String? _error;
   String? _refreshError;
-  bool _busy = false;
+  bool _busy = true;
   bool _refreshing = false;
   bool _approving = false;
 
@@ -45,7 +45,9 @@ class _HostPageState extends State<HostPage> {
     super.initState();
     _host.addListener(_onHostChanged);
     unawaited(_readAddresses());
-    unawaited(_loadSettings());
+    unawaited(_loadSettings().whenComplete(() {
+      if (mounted) setState(() => _busy = false);
+    }));
     unawaited(_refresh());
     _timer = Timer.periodic(const Duration(seconds: 3), (_) {
       if (!_busy && _host.running) unawaited(_refresh());
@@ -74,15 +76,11 @@ class _HostPageState extends State<HostPage> {
   Future<void> _loadSettings() async {
     try {
       final loaded = await HostSettings.load();
+      if (mounted) setState(() => _settings = loaded);
       final bootEnabled = await AutoStart.isEnabled();
-      if (mounted) {
-        setState(() {
-          _settings = loaded;
-          _launchOnBoot = bootEnabled;
-        });
-      }
-    } on Exception {
-      // Keep default fallback when settings cannot be parsed.
+      if (mounted) setState(() => _launchOnBoot = bootEnabled);
+    } catch (error) {
+      if (mounted) setState(() => _error = '读取启动与被控设置失败：$error');
     }
   }
 
@@ -111,7 +109,8 @@ class _HostPageState extends State<HostPage> {
       await AutoStart.setEnabled(enabled);
       final actual = await AutoStart.isEnabled();
       if (mounted) setState(() => _launchOnBoot = actual);
-    } on Exception catch (error) {
+      if (actual != enabled) throw StateError('系统启动项未生效');
+    } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(
           context,
@@ -142,6 +141,75 @@ class _HostPageState extends State<HostPage> {
       if (mounted) setState(() => _addresses = []);
     }
   }
+
+  Future<void> _renameHost() => _action(() async {
+    final form = GlobalKey<FormState>();
+    var name = _settings.name;
+    final running = _host.running;
+    final restart = await showDialog<bool>(
+      context: context,
+      builder: (dialog) {
+        void save(bool restart) {
+          if (form.currentState!.validate()) Navigator.pop(dialog, restart);
+        }
+
+        return AlertDialog(
+          title: const Text('修改被控端名称'),
+          scrollable: true,
+          content: SizedBox(
+            width: 380,
+            child: Form(
+              key: form,
+              child: TextFormField(
+                autofocus: true,
+                initialValue: name,
+                onChanged: (value) => name = value.trim(),
+                onFieldSubmitted: (_) => save(false),
+                validator: HostSettings.validateText,
+                autovalidateMode: AutovalidateMode.onUserInteraction,
+                decoration: InputDecoration(
+                  labelText: '被控端名称',
+                  hintText: HostSettings.defaultName,
+                  helperText: running
+                      ? '留空恢复默认名称。重启被控后生效，重启会断开当前连接。'
+                      : '控制端发现本机时显示的名称，留空恢复默认名称。',
+                  helperMaxLines: 3,
+                ),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('取消'),
+            ),
+            if (running)
+              TextButton(
+                onPressed: () => save(true),
+                child: const Text('保存并重启被控'),
+              ),
+            FilledButton(
+              onPressed: () => save(false),
+              child: Text(running ? '仅保存' : '保存'),
+            ),
+          ],
+        );
+      },
+    );
+    if (!mounted || restart == null || name == _settings.name) return;
+    final next = _settings.copyWith(name: name);
+    await next.save();
+    if (!mounted) return;
+    setState(() => _settings = next);
+    if (restart && _host.running) {
+      await _host.stop();
+      await _host.start();
+    } else if (_host.running) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('名称已保存，重启被控后生效')),
+      );
+    }
+  });
 
   Future<void> _openSettings() => _action(() async {
     final settings = await HostSettings.load();
@@ -328,9 +396,6 @@ class _HostPageState extends State<HostPage> {
 
   @override
   Widget build(BuildContext context) {
-    final displayName = _settings.name.isEmpty
-        ? Platform.localHostname
-        : _settings.name;
     return Scaffold(
       backgroundColor: _bg,
       appBar: AppBar(
@@ -404,15 +469,27 @@ class _HostPageState extends State<HostPage> {
                           ),
                           const SizedBox(width: 10),
                           Expanded(
-                            child: Text(
-                              displayName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: _ink,
-                                fontSize: 18,
-                                fontWeight: FontWeight.w700,
-                              ),
+                            child: Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    _settings.displayName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: _ink,
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: '修改被控端名称',
+                                  onPressed: _busy ? null : _renameHost,
+                                  icon: const Icon(Icons.edit_outlined, size: 18),
+                                  color: _accent,
+                                ),
+                              ],
                             ),
                           ),
                           Container(

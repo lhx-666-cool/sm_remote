@@ -112,6 +112,7 @@ inline void start(QGuiApplication& app, GlobalCommandLineParser::ParseResult act
                          [&app, &window](QString, Session* session) {
             session->setParent(&app);
             QObject::connect(session, &Session::displayLaunchError, &app, error);
+            QObject::connect(session, &Session::connectionStarted, &app, [] { event("CONNECTED"); });
             QObject::connect(session, &Session::reconnectRequested, &app, emitReconnect);
             QObject::connect(session, &Session::stageFailed, &app,
                              [](QString stage, int code, QString ports) {

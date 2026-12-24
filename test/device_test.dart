@@ -43,11 +43,29 @@ void main() {
     expect(loaded.name, '工作站');
     expect(loaded.host, 'studio.local');
     expect(loaded.os, DeviceOs.unknown);
-    expect(loaded.toJson(), {'name': '工作站', 'host': 'studio.local'});
+    expect(loaded.toJson(), isNot(contains('app')));
+    expect(loaded.copyWith(lastSeenHostname: '新主机').name, '工作站');
     expect(
       () => Device.fromJson({'name': '工作站', 'host': null}),
       throwsFormatException,
     );
+  });
+
+  test('local aliases survive matching host names, reload and later discovery', () {
+    final host = Device.fromJson({
+      'name': '原设备',
+      'host': 'studio.local',
+      'lastSeenHostname': '原设备',
+    });
+    expect(host.copyWith(lastSeenHostname: '书房').name, '书房');
+    final renamed = host.copyWith(name: '  书房  ').copyWith(lastSeenHostname: '书房');
+    final reloaded = Device.fromJson(renamed.toJson());
+    final refreshed = reloaded.copyWith(lastSeenHostname: '办公室');
+    expect(refreshed.name, '书房');
+    expect(refreshed.defaultName, '办公室');
+    final reset = Device.fromJson(refreshed.copyWith(name: '').toJson());
+    expect(reset.name, '办公室');
+    expect(reset.copyWith(lastSeenHostname: '客厅').name, '客厅');
   });
 
   test('enriched device fields, quick apps and stream overrides round-trip', () {
