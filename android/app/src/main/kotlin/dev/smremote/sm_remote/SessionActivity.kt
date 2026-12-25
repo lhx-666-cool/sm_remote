@@ -84,8 +84,12 @@ class SessionActivity : Activity() {
         val key = address.toString().lowercase(java.util.Locale.ROOT)
         val saved = prefs.getString(key, null)
         var cert = saved?.let {
-            CertificateFactory.getInstance("X.509").generateCertificate(
-                ByteArrayInputStream(Base64.decode(it, Base64.NO_WRAP))) as X509Certificate
+            runCatching {
+                CertificateFactory.getInstance("X.509").generateCertificate(
+                    ByteArrayInputStream(Base64.decode(it, Base64.NO_WRAP))) as X509Certificate
+            }.onFailure {
+                prefs.edit().remove(key).apply()
+            }.getOrNull()
         }
         val http = NvHTTP(address, 0, identity, cert, crypto)
         http.setDeviceName(clientDeviceName())
@@ -226,7 +230,7 @@ class SessionActivity : Activity() {
                 return clean
             }
         }
-        return "SM Remote Android"
+        return "Android"
     }
 
     private class SetupError(val code: String, message: String) : IOException(message)

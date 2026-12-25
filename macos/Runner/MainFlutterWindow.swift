@@ -10,6 +10,27 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
 
+    if let appDelegate = NSApp.delegate as? AppDelegate {
+      appDelegate.attachMainWindow(
+        self,
+        messenger: flutterViewController.engine.binaryMessenger
+      )
+    }
+
     super.awakeFromNib()
+  }
+
+  override func performClose(_ sender: Any?) {
+    if let appDelegate = NSApp.delegate as? AppDelegate, appDelegate.interceptMainWindowClose() {
+      return
+    }
+    super.performClose(sender)
+  }
+
+  override func close() {
+    if let appDelegate = NSApp.delegate as? AppDelegate, appDelegate.interceptMainWindowClose() {
+      return
+    }
+    super.close()
   }
 }

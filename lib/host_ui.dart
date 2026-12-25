@@ -25,6 +25,11 @@ class _HostPageState extends State<HostPage> {
   static const _muted = AppColors.muted;
   static const _accent = AppColors.accent;
   static const _line = AppColors.line;
+  static const _panelShape = RoundedRectangleBorder(
+    borderRadius: AppRadii.card,
+    side: BorderSide(color: _line),
+  );
+  static const _detail = TextStyle(color: _muted, fontSize: 13, height: 1.5);
 
   late final Timer _timer;
   List<(String iface, String address)> _addresses = [];
@@ -35,8 +40,9 @@ class _HostPageState extends State<HostPage> {
   String? _error;
   String? _refreshError;
   bool _busy = true;
-  bool _refreshing = false;
+  Future<List<List<HostPeer>>>? _refreshing;
   bool _approving = false;
+  bool _revoking = false;
 
   HostRuntime get _host => widget.runtime;
 
@@ -65,6 +71,7 @@ class _HostPageState extends State<HostPage> {
     if (!mounted) return;
     setState(() {
       if (!_host.running) {
+        _refreshing = null;
         _requests = [];
         _clients = [];
         _refreshError = null;
@@ -150,12 +157,13 @@ class _HostPageState extends State<HostPage> {
       context: context,
       builder: (dialog) {
         void save(bool restart) {
-          if (form.currentState!.validate()) Navigator.pop(dialog, restart);
+          if (validateAndReveal(form.currentState!)) {
+            Navigator.pop(dialog, restart);
+          }
         }
 
-        return AlertDialog(
+        return scrollablePrompt(
           title: const Text('修改被控端名称'),
-          scrollable: true,
           content: SizedBox(
             width: 380,
             child: Form(
@@ -173,7 +181,8 @@ class _HostPageState extends State<HostPage> {
                   helperText: running
                       ? '留空恢复默认名称。重启被控后生效，重启会断开当前连接。'
                       : '控制端发现本机时显示的名称，留空恢复默认名称。',
-                  helperMaxLines: 3,
+                  helperMaxLines: 6,
+                  errorMaxLines: 4,
                 ),
               ),
             ),
@@ -196,15 +205,18 @@ class _HostPageState extends State<HostPage> {
         );
       },
     );
-    if (!mounted || restart == null || name == _settings.name) return;
-    final next = _settings.copyWith(name: name);
-    await next.save();
-    if (!mounted) return;
-    setState(() => _settings = next);
+    if (!mounted || restart == null) return;
+    final changed = name != _settings.name;
+    if (changed) {
+      final next = _settings.copyWith(name: name);
+      await next.save();
+      if (!mounted) return;
+      setState(() => _settings = next);
+    }
     if (restart && _host.running) {
       await _host.stop();
       await _host.start();
-    } else if (_host.running) {
+    } else if (changed && _host.running) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('名称已保存，重启被控后生效')),
       );
@@ -228,49 +240,32 @@ class _HostPageState extends State<HostPage> {
     }
   });
 
-  Future<void> _addQuickApp() async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    try {
-      final added = await showDialog<HostAppEntry>(
-        context: context,
-        builder: (_) => _AddHostAppDialog(existing: _settings.quickApps),
-      );
-      if (added == null || !mounted) return;
-      final next = _settings.copyWith(
-        quickApps: [..._settings.quickApps, added],
-      );
-      await next.save();
-      if (mounted) {
-        setState(() => _settings = next);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              _host.running ? '已添加「${added.name}」，重启被控后生效' : '已添加「${added.name}」',
-            ),
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+  Future<void> _addQuickApp() => _action(() async {
+    final added = await showDialog<HostAppEntry>(
+      context: context,
+      builder: (_) => _AddHostAppDialog(existing: _settings.quickApps),
+    );
+    if (added == null || !mounted) return;
+    final next = _settings.copyWith(quickApps: [..._settings.quickApps, added]);
+    await next.save();
+    if (!mounted) return;
+    setState(() => _settings = next);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          _host.running ? '已添加「${added.name}」，重启被控后生效' : '已添加「${added.name}」',
+        ),
+      ),
+    );
+  });
 
-  Future<void> _removeQuickApp(HostAppEntry app) async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    try {
-      final next = _settings.copyWith(
-        quickApps: _settings.quickApps.where((e) => e.name != app.name).toList(),
-      );
-      await next.save();
-      if (mounted) {
-        setState(() => _settings = next);
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+  Future<void> _removeQuickApp(HostAppEntry app) => _action(() async {
+    final next = _settings.copyWith(
+      quickApps: _settings.quickApps.where((e) => e.name != app.name).toList(),
+    );
+    await next.save();
+    if (mounted) setState(() => _settings = next);
+  });
 
   Future<void> _viewLogs() async {
     final log = await _host.readRecentLog();
@@ -313,11 +308,12 @@ class _HostPageState extends State<HostPage> {
   }
 
   Future<void> _refresh() async {
-    if (!_host.running || _refreshing) return;
-    _refreshing = true;
+    if (!_host.running || _refreshing != null) return;
+    final refresh = Future.wait([_host.pending(), _host.clients()]);
+    _refreshing = refresh;
     try {
-      final data = await Future.wait([_host.pending(), _host.clients()]);
-      if (mounted && _host.running) {
+      final data = await refresh;
+      if (mounted && _refreshing == refresh) {
         setState(() {
           _requests = data[0];
           _clients = data[1];
@@ -325,11 +321,11 @@ class _HostPageState extends State<HostPage> {
         });
       }
     } catch (_) {
-      if (mounted && _host.running) {
+      if (mounted && _refreshing == refresh) {
         setState(() => _refreshError = '暂时无法读取配对状态');
       }
     } finally {
-      _refreshing = false;
+      if (_refreshing == refresh) _refreshing = null;
     }
   }
 
@@ -338,6 +334,8 @@ class _HostPageState extends State<HostPage> {
     setState(() {
       _busy = true;
       _error = null;
+      // A poll started before this action may still contain revoked or ignored peers.
+      _refreshing = null;
     });
     try {
       await action();
@@ -372,477 +370,513 @@ class _HostPageState extends State<HostPage> {
   }
 
   Future<void> _revoke(HostPeer peer) async {
-    final accepted = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('撤销授权？'),
-        content: Text('“${peer.name}”下次连接时需要重新配对。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('撤销'),
-          ),
-        ],
-      ),
-    );
-    if (mounted && accepted == true && _host.running) {
-      await _action(() => _host.revoke(peer.id));
+    if (_busy || _revoking) return;
+    _revoking = true;
+    try {
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (context) => scrollablePrompt(
+          title: const Text('撤销授权？'),
+          content: Text('“${peer.name}”下次连接时需要重新配对。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('撤销'),
+            ),
+          ],
+        ),
+      );
+      if (mounted && accepted == true && _host.running) {
+        await _action(() => _host.revoke(peer.id));
+      }
+    } finally {
+      _revoking = false;
     }
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: _bg,
+    appBar: AppBar(
       backgroundColor: _bg,
-      appBar: AppBar(
-        backgroundColor: _bg,
-        surfaceTintColor: Colors.transparent,
-        foregroundColor: _ink,
-        title: const Text(
-          '本机被控',
-          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
+      foregroundColor: _ink,
+      surfaceTintColor: Colors.transparent,
+      title: const Text('本机被控', style: AppStyles.pageHeading),
+      actions: [
+        IconButton(
+          tooltip: '查看运行日志',
+          onPressed: _viewLogs,
+          icon: const Icon(Icons.article_outlined),
         ),
-        actions: [
-          IconButton(
-            tooltip: '查看运行日志',
-            onPressed: _viewLogs,
-            icon: const Icon(Icons.article_outlined),
-          ),
-          const SizedBox(width: 6),
+        const SizedBox(width: 8),
+      ],
+    ),
+    body: SafeArea(
+      top: false,
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1120),
+          child: LayoutBuilder(builder: _dashboard),
+        ),
+      ),
+    ),
+  );
+
+  Widget _dashboard(BuildContext context, BoxConstraints constraints) {
+    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final width = constraints.maxWidth;
+    final wide = width >= 840 * scale;
+    final compact = width < 380 * scale;
+    final side = width < 600 ? 12.0 : 24.0;
+    final addresses = _addressPanel(compact: compact);
+    final devices = _host.running ? _devicesPanel() : null;
+    final apps = _appsPanel(compact: compact);
+    final startup = _startupPanel();
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(side, 12, side, 28),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 16,
+        children: [
+          _overview(horizontal: width >= 680 * scale),
+          if ((_error ?? _host.lastError) case final String error)
+            _errorPanel(error),
+          if (_host.running && _requests.isNotEmpty) _requestsPanel(),
+          if (wide)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 16,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 16,
+                    children: [addresses, apps],
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 16,
+                    children: [?devices, startup],
+                  ),
+                ),
+              ],
+            )
+          else ...[addresses, ?devices, startup, apps],
         ],
       ),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 720),
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 32),
-            children: [
-              Material(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(18),
-                child: Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: _host.running
-                                  ? const Color(0xff162328)
-                                  : const Color(0xffe9eef2),
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 7,
-                                  height: 7,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: _host.running
-                                        ? const Color(0xff49df88)
-                                        : _muted,
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  _host.running ? '运行中' : '已关闭',
-                                  style: TextStyle(
-                                    color: _host.running ? Colors.white : _muted,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Row(
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    _settings.displayName,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: _ink,
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ),
-                                IconButton(
-                                  tooltip: '修改被控端名称',
-                                  onPressed: _busy ? null : _renameHost,
-                                  icon: const Icon(Icons.edit_outlined, size: 18),
-                                  color: _accent,
-                                ),
-                              ],
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 9,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xffeef3fd),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Text(
-                              '端口 ${_host.running ? _host.port : _settings.port}',
-                              style: const TextStyle(
-                                color: _accent,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      const Text(
-                        '开启后同一局域网的控制端可自动发现或通过 IP 地址连接本机。首次连接需在此确认四位配对码，退出应用会停止被控。',
-                        style: TextStyle(color: _muted, height: 1.5, fontSize: 13),
-                      ),
-                      const SizedBox(height: 16),
-                      Wrap(
-                        spacing: 10,
-                        runSpacing: 10,
-                        children: [
-                          FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: _host.running
-                                  ? const Color(0xffd9414c)
-                                  : _accent,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(11),
-                              ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 18,
-                                vertical: 12,
-                              ),
-                            ),
-                            onPressed: _busy
-                                ? null
-                                : () => _action(
-                                    _host.running ? _host.stop : _host.start,
-                                  ),
-                            icon: Icon(
-                              _host.running
-                                  ? Icons.stop_circle_outlined
-                                  : Icons.play_circle_outline_rounded,
-                            ),
-                            label: Text(
-                              _busy
-                                  ? '处理中…'
-                                  : _host.running
-                                  ? '停止被控'
-                                  : '开启被控',
-                            ),
-                          ),
-                          OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: _ink,
-                              side: const BorderSide(color: _line),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(11),
-                              ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 12,
-                              ),
-                            ),
-                            onPressed: _busy ? null : _openSettings,
-                            icon: const Icon(Icons.tune_rounded),
-                            label: const Text('被控设置'),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
+    );
+  }
+
+  Widget _overview({required bool horizontal}) {
+    final running = _host.running;
+    final name = running ? _host.displayName : _settings.displayName;
+    final statusColor = running ? AppColors.success : _muted;
+    final identity = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Flexible(
+              child: Tooltip(
+                message: name,
+                child: Text(
+                  name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppStyles.pageHeading,
                 ),
               ),
-              _sectionHeader('启动与自动化'),
-              Material(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                child: Column(
-                  children: [
-                    if (AutoStart.isSupported) ...[
-                      SwitchListTile(
-                        title: const Text('开机自启'),
-                        subtitle: const Text('登录系统时自动启动 SM 远程并开启本机被控'),
-                        value: _launchOnBoot,
-                        onChanged: _busy ? null : _toggleLaunchOnBoot,
-                      ),
-                      const Divider(height: 1, color: _line),
-                    ],
-                    SwitchListTile(
-                      title: const Text('打开应用时自动开启被控'),
-                      subtitle: const Text('每次打开 SM 远程后自动启动本机被控服务'),
-                      value: _settings.autoStartHost,
-                      onChanged: _busy ? null : _toggleAutoStartHost,
-                    ),
-                  ],
-                ),
+            ),
+            IconButton(
+              tooltip: '修改被控端名称',
+              onPressed: _busy ? null : _renameHost,
+              icon: const Icon(Icons.edit_outlined, size: 18),
+              color: _muted,
+            ),
+          ],
+        ),
+        Wrap(
+          spacing: 12,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: running ? AppColors.successSoft : AppColors.softSurface,
+                borderRadius: BorderRadius.circular(20),
               ),
-              if ((_error ?? _host.lastError) case final String error)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: Material(
-                    color: const Color(0xffffe9e6),
-                    borderRadius: BorderRadius.circular(14),
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          SelectableText(
-                            error,
-                            style: const TextStyle(color: Color(0xff903b37)),
-                          ),
-                          if (error.contains('无法监听'))
-                            Padding(
-                              padding: const EdgeInsets.only(top: 8),
-                              child: TextButton.icon(
-                                onPressed: _busy ? null : _openSettings,
-                                icon: const Icon(Icons.tune_rounded, size: 17),
-                                label: const Text('去修改被控端口'),
-                              ),
-                            ),
-                        ],
-                      ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 6,
+                children: [
+                  Icon(Icons.circle, size: 8, color: statusColor),
+                  Text(
+                    running ? '运行中' : '已关闭',
+                    style: TextStyle(
+                      color: statusColor,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                ),
-              if (_host.running && _requests.isNotEmpty) ...[
-                const SizedBox(height: 18),
-                Material(
-                  color: const Color(0xffeaf1ff),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: const BorderSide(color: Color(0xffbdd2ff)),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Row(
-                          children: [
-                            Icon(Icons.security_rounded, color: _accent, size: 18),
-                            SizedBox(width: 8),
-                            Text(
-                              '待确认配对请求',
-                              style: TextStyle(
-                                color: _ink,
-                                fontWeight: FontWeight.w700,
-                                fontSize: 15,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        for (final peer in _requests)
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            leading: const Icon(Icons.devices_rounded, color: _accent),
-                            title: Text(peer.name),
-                            subtitle: peer.address == null ? null : Text(peer.address!),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                TextButton(
-                                  onPressed: _busy
-                                      ? null
-                                      : () => _cancelPending(peer),
-                                  child: const Text('忽略'),
-                                ),
-                                const SizedBox(width: 4),
-                                FilledButton(
-                                  style: FilledButton.styleFrom(
-                                    backgroundColor: _accent,
-                                  ),
-                                  onPressed: _busy
-                                      ? null
-                                      : () => _approve(peer),
-                                  child: const Text('输入配对码'),
-                                ),
-                              ],
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-              _sectionHeader(
-                '本机局域网地址',
-                trailing: IconButton(
-                  tooltip: '刷新网卡地址',
-                  onPressed: _readAddresses,
-                  icon: const Icon(Icons.refresh_rounded, size: 19, color: _muted),
-                ),
+                ],
               ),
-              Material(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                child: Column(
-                  children: [
-                    if (_addresses.isEmpty)
-                      const ListTile(title: Text('未找到局域网 IPv4 地址')),
-                    for (var i = 0; i < _addresses.length; i++) ...[
-                      if (i > 0) const Divider(height: 1, color: _line),
-                      ListTile(
-                        leading: const Icon(Icons.lan_outlined, color: _accent),
-                        title: SelectableText(
-                          _addresses[i].$2,
-                          style: const TextStyle(
-                            color: _ink,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        subtitle: Text(
-                          '${_addresses[i].$1} · 端口 ${_host.running ? _host.port : _settings.port}',
-                          style: const TextStyle(color: _muted, fontSize: 12),
-                        ),
-                        trailing: IconButton(
-                          tooltip: '复制地址',
-                          icon: const Icon(Icons.copy_rounded, size: 18),
-                          onPressed: () async {
-                            await Clipboard.setData(
-                              ClipboardData(text: _addresses[i].$2),
-                            );
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('地址已复制')),
-                              );
-                            }
-                          },
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              if (_host.running) ...[
-                _sectionHeader(
-                  '配对与授权设备',
-                  trailing: IconButton(
-                    tooltip: '刷新配对状态',
-                    onPressed: _busy ? null : _refresh,
-                    icon: const Icon(Icons.refresh_rounded, size: 19, color: _muted),
-                  ),
-                ),
-                Material(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  child: Column(
-                    children: [
-                      if (_refreshError != null)
-                        ListTile(
-                          title: Text(
-                            _refreshError!,
-                            style: const TextStyle(color: Color(0xff903b37)),
-                          ),
-                        ),
-                      if (_requests.isEmpty && _clients.isEmpty)
-                        const ListTile(
-                          title: Text('暂无配对请求或已授权设备'),
-                          subtitle: Text('等待局域网设备连接并配对'),
-                        ),
-                      for (var i = 0; i < _clients.length; i++) ...[
-                        if (i > 0) const Divider(height: 1, color: _line),
-                        ListTile(
-                          leading: const Icon(
-                            Icons.verified_user_outlined,
-                            color: Color(0xff2c9e64),
-                          ),
-                          title: Text(_clients[i].name),
-                          trailing: TextButton(
-                            onPressed: _busy ? null : () => _revoke(_clients[i]),
-                            child: const Text('撤销'),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-              _sectionHeader(
-                '快速启动应用',
-                trailing: TextButton.icon(
-                  onPressed: _busy ? null : _addQuickApp,
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('添加应用'),
-                ),
-              ),
-              Material(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                child: Column(
-                  children: [
-                    const ListTile(
-                      leading: Icon(Icons.desktop_windows_rounded, color: _accent),
-                      title: Text('Desktop（默认完整桌面）'),
-                      subtitle: Text('内置默认应用，始终可用'),
-                    ),
-                    for (final app in _settings.quickApps) ...[
-                      const Divider(height: 1, color: _line),
-                      ListTile(
-                        leading: const Icon(Icons.apps_rounded, color: _ink),
-                        title: Text(app.name),
-                        subtitle: Text(
-                          app.cmd,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        trailing: IconButton(
-                          tooltip: '移除应用',
-                          onPressed: _busy ? null : () => _removeQuickApp(app),
-                          icon: const Icon(Icons.delete_outline_rounded),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ],
+            ),
+            Text('端口 ${running ? _host.port : _settings.port}', style: _detail),
+          ],
+        ),
+      ],
+    );
+    final controls = Wrap(
+      spacing: 10,
+      runSpacing: 6,
+      children: [
+        FilledButton.icon(
+          style: running
+              ? FilledButton.styleFrom(backgroundColor: AppColors.danger)
+              : null,
+          onPressed: _busy
+              ? null
+              : () => _action(running ? _host.stop : _host.start),
+          icon: Icon(
+            running ? Icons.stop_circle_outlined : Icons.play_circle_outline,
           ),
+          label: Text(_busy ? '处理中…' : running ? '停止被控' : '开启被控'),
+        ),
+        OutlinedButton.icon(
+          onPressed: _busy ? null : _openSettings,
+          icon: const Icon(Icons.tune_rounded),
+          label: const Text('被控设置'),
+        ),
+      ],
+    );
+    return Material(
+      color: AppColors.surface,
+      shape: _panelShape,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, 10, 16, horizontal ? 18 : 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 12,
+          children: [
+            if (horizontal)
+              Row(
+                spacing: 16,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: const BoxDecoration(
+                      color: AppColors.accentSoft,
+                      borderRadius: AppRadii.card,
+                    ),
+                    child: const Icon(
+                      Icons.desktop_windows_outlined,
+                      color: _accent,
+                      size: 28,
+                    ),
+                  ),
+                  Expanded(child: identity),
+                  controls,
+                ],
+              )
+            else ...[identity, controls],
+            if (_host.privacyActive || _host.clipboardActive)
+              Row(
+                spacing: 8,
+                children: [
+                  const Icon(Icons.shield_outlined, size: 18, color: _accent),
+                  Expanded(
+                    child: Text(
+                      [
+                        if (_host.privacyActive) '隐私屏运行中',
+                        if (_host.clipboardActive) '正在同步剪贴板',
+                      ].join(' · '),
+                      style: const TextStyle(
+                        color: _accent,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            const Text(
+              '开启后，同一局域网内的控制端可自动发现本机或通过 IP 地址连接。首次连接需在此确认四位配对码，退出应用会停止被控。',
+              style: _detail,
+            ),
+          ],
         ),
       ),
     );
   }
 
-  Widget _sectionHeader(String title, {Widget? trailing}) => Padding(
-    padding: const EdgeInsets.fromLTRB(4, 22, 0, 8),
-    child: Row(
-      children: [
-        Expanded(
-          child: Text(
-            title,
-            style: const TextStyle(
-              color: _muted,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
+  Widget _errorPanel(String error) => Material(
+    color: AppColors.dangerBg,
+    borderRadius: AppRadii.card,
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 6,
+        children: [
+          SelectableText(
+            error,
+            style: const TextStyle(color: AppColors.dangerText),
+          ),
+          if (error.contains('无法监听'))
+            TextButton.icon(
+              onPressed: _busy ? null : _openSettings,
+              icon: const Icon(Icons.tune_rounded, size: 17),
+              label: const Text('去修改被控端口'),
+            ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _requestsPanel() => _panel(
+    '待确认配对请求',
+    Icons.security_rounded,
+    highlight: true,
+    rows: [
+      for (final peer in _requests)
+        OverflowBar(
+          alignment: MainAxisAlignment.spaceBetween,
+          overflowAlignment: OverflowBarAlignment.end,
+          spacing: 16,
+          overflowSpacing: 8,
+          children: [
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(peer.name, style: AppStyles.sectionHeading),
+                if (peer.address case final String address)
+                  Text(address, style: _detail),
+              ],
+            ),
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 6,
+              children: [
+                TextButton(
+                  onPressed: _busy ? null : () => _cancelPending(peer),
+                  child: const Text('忽略'),
+                ),
+                FilledButton(
+                  onPressed: _busy ? null : () => _approve(peer),
+                  child: const Text('输入配对码'),
+                ),
+              ],
+            ),
+          ],
+        ),
+    ],
+  );
+
+  Future<void> _copyAddress(String address) async {
+    await Clipboard.setData(ClipboardData(text: address));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('地址已复制')),
+      );
+    }
+  }
+
+  Widget _addressPanel({required bool compact}) => _panel(
+    '本机局域网地址',
+    Icons.lan_outlined,
+    action: IconButton(
+      tooltip: '刷新网卡地址',
+      onPressed: _readAddresses,
+      icon: const Icon(Icons.refresh_rounded, size: 20),
+    ),
+    rows: [
+      if (_addresses.isEmpty) const Text('未找到局域网 IPv4 地址', style: _detail),
+      for (final (iface, address) in _addresses)
+        Row(
+          spacing: 8,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SelectableText(
+                    address,
+                    style: const TextStyle(
+                      color: _ink,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  Text(iface, style: _detail),
+                ],
+              ),
+            ),
+            if (compact)
+              IconButton(
+                tooltip: '复制地址',
+                icon: const Icon(Icons.copy_rounded, size: 19),
+                color: _accent,
+                onPressed: () => _copyAddress(address),
+              )
+            else
+              Tooltip(
+                message: '复制地址',
+                child: TextButton.icon(
+                  onPressed: () => _copyAddress(address),
+                  icon: const Icon(Icons.copy_rounded, size: 17),
+                  label: const Text('复制'),
+                ),
+              ),
+          ],
+        ),
+    ],
+  );
+
+  Widget _devicesPanel() => _panel(
+    '配对与授权设备',
+    Icons.devices_rounded,
+    action: IconButton(
+      tooltip: '刷新配对状态',
+      onPressed: _busy ? null : _refresh,
+      icon: const Icon(Icons.refresh_rounded, size: 20),
+    ),
+    rows: [
+      if (_refreshError case final String error)
+        Text(error, style: const TextStyle(color: AppColors.dangerText))
+      else if (_clients.isEmpty)
+        Text(
+          _requests.isEmpty ? '等待局域网设备连接并配对' : '暂无已授权设备',
+          style: _detail,
+        ),
+      for (final peer in _clients)
+        Row(
+          spacing: 10,
+          children: [
+            const Icon(
+              Icons.verified_user_outlined,
+              size: 20,
+              color: AppColors.success,
+            ),
+            Expanded(child: Text(peer.name)),
+            TextButton(
+              style: TextButton.styleFrom(foregroundColor: AppColors.danger),
+              onPressed: _busy ? null : () => _revoke(peer),
+              child: const Text('撤销'),
+            ),
+          ],
+        ),
+    ],
+  );
+
+  Widget _startupPanel() => _panel(
+    '启动与自动化',
+    Icons.power_settings_new_rounded,
+    rows: [
+      if (AutoStart.isSupported)
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('开机自启'),
+          subtitle: const Text('登录系统时启动 SM 远程并开启本机被控', style: _detail),
+          value: _launchOnBoot,
+          onChanged: _busy ? null : _toggleLaunchOnBoot,
+        ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('打开应用时自动开启被控'),
+        value: _settings.autoStartHost,
+        onChanged: _busy ? null : _toggleAutoStartHost,
+      ),
+    ],
+  );
+
+  Widget _appsPanel({required bool compact}) => _panel(
+    '快速启动应用',
+    Icons.apps_rounded,
+    action: compact
+        ? IconButton(
+            tooltip: '添加应用',
+            onPressed: _busy ? null : _addQuickApp,
+            icon: const Icon(Icons.add_rounded),
+            color: _accent,
+          )
+        : TextButton.icon(
+            onPressed: _busy ? null : _addQuickApp,
+            icon: const Icon(Icons.add_rounded, size: 18),
+            label: const Text('添加应用'),
+          ),
+    rows: [
+      const ListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text('Desktop'),
+        subtitle: Text('默认完整桌面，始终可用', style: _detail),
+      ),
+      for (final app in _settings.quickApps)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(app.name),
+          subtitle: Tooltip(
+            message: app.cmd,
+            child: Text(
+              app.cmd,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: _detail,
             ),
           ),
+          trailing: IconButton(
+            tooltip: '移除应用',
+            onPressed: _busy ? null : () => _removeQuickApp(app),
+            icon: const Icon(Icons.delete_outline_rounded, size: 20),
+            color: AppColors.danger,
+          ),
         ),
-        ?trailing,
-      ],
+    ],
+  );
+
+  Widget _panel(
+    String title,
+    IconData icon, {
+    required List<Widget> rows,
+    Widget? action,
+    bool highlight = false,
+  }) => Material(
+    color: highlight ? AppColors.accentSoft : AppColors.surface,
+    shape: highlight
+        ? _panelShape.copyWith(
+            side: BorderSide(color: _accent.withValues(alpha: .3)),
+          )
+        : _panelShape,
+    child: Padding(
+      padding: EdgeInsets.fromLTRB(16, action == null ? 16 : 8, 16, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            spacing: 8,
+            children: [
+              Icon(icon, size: 20, color: _accent),
+              Expanded(child: Text(title, style: AppStyles.sectionHeading)),
+              ?action,
+            ],
+          ),
+          if (action == null) const SizedBox(height: 8),
+          for (var i = 0; i < rows.length; i++) ...[
+            if (i > 0) const Divider(height: 1, color: _line),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: rows[i],
+            ),
+          ],
+        ],
+      ),
     ),
   );
 }
@@ -870,19 +904,20 @@ class _AddHostAppDialogState extends State<_AddHostAppDialog> {
   @override
   Widget build(BuildContext context) {
     final suggestions = HostAppEntry.platformSuggestions();
-    return AlertDialog(
+    return scrollablePrompt(
       title: const Text('添加快速启动应用'),
       content: SizedBox(
         width: 380,
         child: Form(
           key: _form,
+          autovalidateMode: AutovalidateMode.onUserInteractionIfError,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
                 '预设推荐（点击填入）',
-                style: TextStyle(fontSize: 12, color: Color(0xff64727e)),
+                style: TextStyle(fontSize: 13, color: AppColors.muted),
               ),
               const SizedBox(height: 8),
               Wrap(
@@ -903,8 +938,11 @@ class _AddHostAppDialogState extends State<_AddHostAppDialog> {
               TextFormField(
                 controller: _name,
                 decoration: const InputDecoration(
-                  labelText: '应用名称（需与控制端快速启动名称一致）',
+                  labelText: '应用名称',
                   hintText: '例如 Terminal',
+                  helperText: '需与控制端的快速启动名称一致',
+                  helperMaxLines: 4,
+                  errorMaxLines: 4,
                 ),
                 validator: (value) {
                   final text = value?.trim() ?? '';
@@ -924,6 +962,7 @@ class _AddHostAppDialogState extends State<_AddHostAppDialog> {
                 decoration: const InputDecoration(
                   labelText: '启动命令',
                   hintText: '例如 konsole 或 wt.exe',
+                  errorMaxLines: 4,
                 ),
                 validator: (value) {
                   final text = value?.trim() ?? '';
@@ -945,7 +984,7 @@ class _AddHostAppDialogState extends State<_AddHostAppDialog> {
         ),
         FilledButton(
           onPressed: () {
-            if (_form.currentState!.validate()) {
+            if (validateAndReveal(_form.currentState!)) {
               Navigator.pop(
                 context,
                 HostAppEntry(name: _name.text.trim(), cmd: _cmd.text.trim()),
@@ -980,10 +1019,8 @@ class _PinDialogState extends State<_PinDialog> {
     super.dispose();
   }
 
-  bool get _canSubmit {
-    final name = _nameController.text.trim();
-    return _pin.length == 4 && name.isNotEmpty && name.length <= 64;
-  }
+  String? get _nameError => HostPeer.validateName(_nameController.text);
+  bool get _canSubmit => _pin.length == 4 && _nameError == null;
 
   void _submit() {
     if (!_canSubmit) return;
@@ -991,7 +1028,7 @@ class _PinDialogState extends State<_PinDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => scrollablePrompt(
     title: const Text('批准配对请求'),
     content: Column(
       mainAxisSize: MainAxisSize.min,
@@ -1003,9 +1040,11 @@ class _PinDialogState extends State<_PinDialog> {
         const SizedBox(height: 12),
         TextField(
           controller: _nameController,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             labelText: '设备名称',
             hintText: '用于标识此已授权设备',
+            errorText: _nameError,
+            errorMaxLines: 4,
           ),
           onChanged: (_) => setState(() {}),
         ),

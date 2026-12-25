@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:dbus/dbus.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart' as wm;
@@ -13,56 +14,101 @@ enum _CloseChoice { background, exit }
 
 /// Keeps the Sunshine process alive when the main window is hidden in the tray.
 class DesktopLifecycle {
-  DesktopLifecycle(this._host, this._context) {
+  DesktopLifecycle(
+    this._host,
+    this._context, {
+    @visibleForTesting bool? isMacOS,
+    @visibleForTesting this.setupTray,
+  }) : _isMacOS = isMacOS ?? Platform.isMacOS {
     _lifecycle = AppLifecycleListener(onExitRequested: _onExitRequested);
   }
 
+  @visibleForTesting
+  static const macChannel = MethodChannel('sm_remote/desktop_lifecycle');
+
   final HostRuntime _host;
   final BuildContext Function() _context;
+  final bool _isMacOS;
+  @visibleForTesting
+  final bool Function()? setupTray;
   late final AppLifecycleListener _lifecycle;
   wm.Window? _window;
   wm.ListenerId? _windowListener;
   TrayIcon? _tray;
+  bool _trayReady = false;
   Menu? _menu;
   final List<MenuItem> _menuItems = [];
   bool _dialogOpen = false;
   bool _exitConfirmed = false;
 
   Future<void> initialize() async {
-    final manager = wm.WindowManager.instance;
-    final windows = manager.getAll();
-    _window =
-        manager.getCurrent() ?? (windows.length == 1 ? windows.single : null);
-    for (final window in windows) {
-      if (!identical(window, _window)) window.dispose();
-    }
-    if (_window == null) throw StateError('找不到桌面主窗口');
-    _windowListener = _window!.addListener((event) {
-      if (event is wm.WindowCloseRequestedEvent && !_exitConfirmed) {
-        event.request.cancel();
-        if (!_dialogOpen) unawaited(_askClose());
+    if (_isMacOS) {
+      macChannel.setMethodCallHandler(_onMacMethodCall);
+      await macChannel.invokeMethod<void>('initialize');
+    } else {
+      final manager = wm.WindowManager.instance;
+      final windows = manager.getAll();
+      _window =
+          manager.getCurrent() ?? (windows.length == 1 ? windows.single : null);
+      for (final window in windows) {
+        if (!identical(window, _window)) window.dispose();
       }
-    });
+      if (_window == null) throw StateError('找不到桌面主窗口');
+      _windowListener = _window!.addListener((event) {
+        if (event is wm.WindowCloseRequestedEvent && !_exitConfirmed) {
+          event.request.cancel();
+          if (!_dialogOpen) unawaited(_askClose());
+        }
+      });
+    }
+    if (setupTray != null) {
+      _trayReady = setupTray!();
+      return;
+    }
+    _initTray();
+  }
+
+  Future<void> _onMacMethodCall(MethodCall call) async {
+    if (call.method == 'closeRequested' && !_exitConfirmed && !_dialogOpen) {
+      unawaited(_askClose());
+    }
+  }
+
+  void _initTray() {
     final tray = TrayIcon.create();
     if (tray == null) return;
+    Menu? menu;
+    MenuItem? open;
+    MenuItem? exit;
+    void cleanupTray() {
+      tray.setContextMenu(null);
+      tray.dispose();
+      menu?.dispose();
+      open?.dispose();
+      exit?.dispose();
+    }
+
     try {
-      tray.icon = ImageAsset.fromAsset('assets/tray_icon.png');
+      final icon = ImageAsset.fromAsset('assets/tray_icon.png');
+      if (icon != null) {
+        tray.icon = icon;
+      } else if (_isMacOS) {
+        tray.setTitle('SM');
+      }
       tray.setTooltip('SM 远程');
-      final menu = Menu.create();
+      menu = Menu.create();
       if (menu == null) {
-        tray.dispose();
+        cleanupTray();
         return;
       }
-      final open = MenuItem.createWithLabelAndType(
-        '打开主界面',
-        MenuItemType.normal,
-      )!;
-      final exit = MenuItem.createWithLabelAndType(
-        '退出并停止被控',
-        MenuItemType.normal,
-      )!;
+      open = MenuItem.createWithLabelAndType('打开主界面', MenuItemType.normal);
+      exit = MenuItem.createWithLabelAndType('退出并停止被控', MenuItemType.normal);
+      if (open == null || exit == null) {
+        cleanupTray();
+        return;
+      }
       open.addListener((event) {
-        if (event is MenuItemClickedEvent) _showWindow();
+        if (event is MenuItemClickedEvent) unawaited(_showWindow());
       });
       exit.addListener((event) {
         if (event is MenuItemClickedEvent) unawaited(_exitFromTray());
@@ -75,21 +121,19 @@ class DesktopLifecycle {
       tray.addListener((event) {
         if (event is TrayIconClickedEvent ||
             event is TrayIconDoubleClickedEvent) {
-          _showWindow();
+          unawaited(_showWindow());
         }
       });
       if (!tray.setVisible(true)) {
-        tray.dispose();
-        menu.dispose();
-        open.dispose();
-        exit.dispose();
+        cleanupTray();
         return;
       }
       _tray = tray;
+      _trayReady = true;
       _menu = menu;
       _menuItems.addAll([open, exit]);
     } on Exception {
-      tray.dispose();
+      cleanupTray();
       // A missing tray must never turn the close button into a hidden window.
     }
   }
@@ -122,11 +166,12 @@ class DesktopLifecycle {
         ),
       );
       if (choice == _CloseChoice.background) {
-        if (_tray == null || (Platform.isLinux && !await _hasTrayHost())) {
+        if (!_trayReady ||
+            (!_isMacOS && Platform.isLinux && !await _hasTrayHost())) {
           _message('当前桌面没有可用的系统托盘，主界面将保持打开。');
           return;
         }
-        _window?.hide();
+        await _hideWindow();
       } else if (choice == _CloseChoice.exit) {
         await _stopAndExit();
       }
@@ -135,7 +180,21 @@ class DesktopLifecycle {
     }
   }
 
-  void _showWindow() {
+  Future<void> _hideWindow() async {
+    if (_isMacOS) {
+      await macChannel.invokeMethod<void>('hideToBackground');
+      return;
+    }
+    _window?.hide();
+  }
+
+  Future<void> _showWindow() async {
+    if (_isMacOS) {
+      try {
+        await macChannel.invokeMethod<void>('showFromBackground');
+      } catch (_) {}
+      return;
+    }
     _window?.show();
     _window?.focus();
   }
@@ -144,7 +203,7 @@ class DesktopLifecycle {
     if (_dialogOpen) return;
     _dialogOpen = true;
     try {
-      _showWindow();
+      await _showWindow();
       if (!await _confirmExit()) return;
       await _stopAndExit();
     } finally {
@@ -157,11 +216,16 @@ class DesktopLifecycle {
     if (_dialogOpen) return AppExitResponse.cancel;
     _dialogOpen = true;
     try {
-      _showWindow();
+      await _showWindow();
       if (!await _confirmExit()) return AppExitResponse.cancel;
       if (!await _stopHost()) return AppExitResponse.cancel;
       _exitConfirmed = true;
       _releaseNative()?.dispose();
+      if (_isMacOS) {
+        try {
+          await macChannel.invokeMethod<void>('allowExit');
+        } catch (_) {}
+      }
       return AppExitResponse.exit;
     } finally {
       _dialogOpen = false;
@@ -196,6 +260,11 @@ class DesktopLifecycle {
     if (!await _stopHost()) return;
     _exitConfirmed = true;
     final window = _releaseNative();
+    if (_isMacOS) {
+      window?.dispose();
+      await macChannel.invokeMethod<void>('terminate');
+      return;
+    }
     try {
       window?.close();
     } finally {
@@ -207,7 +276,7 @@ class DesktopLifecycle {
     try {
       await _host.stop();
       return true;
-    } on Exception catch (error) {
+    } catch (error) {
       _message('停止被控失败，已取消退出：$error');
       return false;
     }
@@ -244,6 +313,9 @@ class DesktopLifecycle {
   }
 
   wm.Window? _releaseNative() {
+    if (_isMacOS) {
+      macChannel.setMethodCallHandler(null);
+    }
     final window = _window;
     _window = null;
     final listener = _windowListener;
@@ -251,6 +323,7 @@ class DesktopLifecycle {
     if (listener != null) window?.removeListener(listener);
     final tray = _tray;
     _tray = null;
+    _trayReady = false;
     if (tray != null) {
       tray.setContextMenu(null);
       tray.setVisible(false);

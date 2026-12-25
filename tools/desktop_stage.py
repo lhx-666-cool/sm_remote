@@ -11,7 +11,7 @@ Windows: use the target VS 2022+ Native Tools prompt, with matching MSVC Qt
 6.12 bin (qmake, windeployqt) on PATH. For cross-ARM64, use Qt's target
 qmake.bat and put the host windeployqt on PATH. Install the MSVC CRT redist.
 
-Outputs build/desktop-runtime/{linux,windows}-{x64,arm64} or macos-universal.
+Outputs build/desktop-runtime/<platform>-<arch>. macOS defaults to universal.
 Builds never download at app runtime. Re-run after flutter clean.
 """
 import argparse
@@ -199,18 +199,22 @@ def build_mac(src, obj, out, qmake, args):
     deps = src / 'libs/mac'
     deps.mkdir(parents=True)
     run('/usr/bin/ditto', '-x', '-k', fetch('macOS-universal.zip', args), deps, cwd=src)
-    run(qmake, src / 'moonlight-qt.pro', 'QMAKE_APPLE_DEVICE_ARCHS=x86_64 arm64', cwd=obj)
+    archs = {'x64': ('x86_64',), 'arm64': ('arm64',), 'universal': ('x86_64', 'arm64')}[args.arch]
+    run(qmake, src / 'moonlight-qt.pro', 'QMAKE_APPLE_DEVICE_ARCHS=' + ' '.join(archs), cwd=obj)
     run('make', '-j' + str(args.jobs), 'release', cwd=obj)
-    app = out / 'Moonlight.app'
-    run('/usr/bin/ditto', obj / 'app/Moonlight.app', app, cwd=obj)
-    run('lipo', app / 'Contents/MacOS/Moonlight', '-verify_arch', 'x86_64', 'arm64', cwd=obj)
-    run('/usr/libexec/PlistBuddy', '-c', 'Set :CFBundleIdentifier dev.smremote.DesktopSession', app / 'Contents/Info.plist', cwd=obj)
+    built = obj / 'app/Moonlight.app'
+    run('/usr/libexec/PlistBuddy', '-c', 'Set :CFBundleIdentifier dev.smremote.DesktopSession', built / 'Contents/Info.plist', cwd=obj)
     qt_bins = qt_path(qmake, 'QT_INSTALL_BINS')
     macdeployqt = qt_bins / 'macdeployqt'
     run(macdeployqt if macdeployqt.is_file() else 'macdeployqt',
-        app, '-qmldir=' + str(src / 'app/gui'), '-appstore-compliant', cwd=obj)
-    for dsym in list(app.rglob('*.dSYM')):
+        built, '-qmldir=' + str(src / 'app/gui'), '-appstore-compliant', cwd=obj)
+    for dsym in list(built.rglob('*.dSYM')):
         shutil.rmtree(dsym, ignore_errors=True)
+    # Qt and the prebuilt dependencies ship universal libraries. Thin before signing.
+    app = out / 'Moonlight.app'
+    thin = ('--arch', archs[0]) if len(archs) == 1 else ()
+    run('/usr/bin/ditto', *thin, built, app, cwd=obj)
+    run('lipo', app / 'Contents/MacOS/Moonlight', '-verify_arch', *archs, cwd=obj)
     identity = os.environ.get('SM_MAC_SIGN_IDENTITY') or os.environ.get('NN_MAC_SIGN_IDENTITY')
     if identity:
         run('codesign', '--force', '--deep', '--options', 'runtime', '--timestamp', '--sign', identity, app, cwd=obj)
@@ -257,7 +261,8 @@ def notices(src, out, source):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(file, target)
     # Exact helper source and modifications travel with the binary.
-    for file in (source, SUPPORT / 'private_cli.h', SUPPORT / 'desktop_toolbar.h', SUPPORT / 'moonlight.patch', SUPPORT / 'COPYING', Path(__file__)):
+    for file in (source, SUPPORT / 'private_cli.h', SUPPORT / 'desktop_toolbar.h', SUPPORT / 'session_tool.h',
+                 SUPPORT / 'moonlight.patch', SUPPORT / 'COPYING', Path(__file__)):
         shutil.copy2(file, dest)
     shutil.copy2(SUPPORT / 'NOTICE', dest)
 
@@ -292,23 +297,27 @@ def main():
     parser.add_argument('--offline', action='store_true', help='require verified artifacts in --cache')
     parser.add_argument('--jobs', type=int, default=min(os.cpu_count() or 2, 8))
     parser.add_argument('--qmake', help='path to target Qt qmake')
-    parser.add_argument('--arch', choices=['x64', 'arm64'], help='Windows target for a cross-build')
+    parser.add_argument('--arch', choices=['x64', 'arm64'], help='Windows target or single macOS architecture')
     args = parser.parse_args()
     system = platform.system()
     machine = platform.machine().lower()
     native_arch = {'amd64': 'x64', 'x86_64': 'x64', 'arm64': 'arm64', 'aarch64': 'arm64'}.get(machine)
     if not native_arch or system not in ('Linux', 'Darwin', 'Windows'):
         parser.error(f'Unsupported build host: {system} {machine}')
-    if system != 'Windows' and args.arch and args.arch != native_arch:
-        parser.error('Use a native Linux builder. macOS always builds universal binaries.')
-    args.arch = args.arch or native_arch
+    if system == 'Linux' and args.arch and args.arch != native_arch:
+        parser.error('Use a native Linux builder.')
+    if system == 'Darwin':
+        args.arch = args.arch or 'universal'
+        key = f'macos-{args.arch}'
+    else:
+        args.arch = args.arch or native_arch
+        key = f'{system.lower()}-{args.arch}'
     qmake = find_qmake(args.qmake)
     if not qmake:
         parser.error('Qt 6 qmake missing')
     if args.jobs < 1:
         parser.error('--jobs must be positive')
     source = fetch(SOURCE, args)
-    key = 'macos-universal' if system == 'Darwin' else system.lower() + '-' + args.arch
     root = BUILD / 'desktop-runtime'
     root.mkdir(parents=True, exist_ok=True)
     # Use a fresh source/build tree every time. Never merge plugins across versions.
@@ -329,6 +338,7 @@ def main():
         run('git', 'apply', '--whitespace=nowarn', patch_lf, cwd=src)
         shutil.copy2(SUPPORT / 'private_cli.h', src / 'app')
         shutil.copy2(SUPPORT / 'desktop_toolbar.h', src / 'app')
+        shutil.copy2(SUPPORT / 'session_tool.h', src / 'app')
         {'Linux': build_linux, 'Windows': build_windows, 'Darwin': build_mac}[system](src, obj, stage, qmake, args)
         notices(src, stage, source)
         target = root / key

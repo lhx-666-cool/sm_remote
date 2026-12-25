@@ -28,6 +28,8 @@
 
 #include <Limelight.h>
 #include "settings/streamingpreferences.h"
+#include "backend/nvaddress.h"
+#include "session_tool.h"
 
 class DesktopToolbar {
 public:
@@ -54,8 +56,10 @@ public:
         std::function<void(bool)> setCursorOverride;
     };
 
-    DesktopToolbar(SDL_Window* window, StreamingPreferences* prefs, Callbacks callbacks)
-        : m_Window(window),
+    DesktopToolbar(SDL_Window* window, StreamingPreferences* prefs, const NvAddress& address,
+                   const QSslCertificate& pin, Callbacks callbacks)
+        : m_Address(address), m_Pin(pin),
+          m_Window(window),
           m_Prefs(prefs),
           m_Callbacks(std::move(callbacks)),
           m_ActiveWidth(prefs ? prefs->width : 1920),
@@ -91,6 +95,10 @@ public:
 
     void tick()
     {
+        for (auto* tool : {&m_Privacy, &m_Clipboard}) {
+            const auto message = tool->tick();
+            if (!message.isEmpty()) showToast(message, !tool->active());
+        }
         if (!m_ToastText.isEmpty() && SDL_TICKS_PASSED(SDL_GetTicks(), m_ToastUntilMs)) {
             m_ToastText.clear();
             render();
@@ -133,6 +141,8 @@ public:
         if (SDL_GetRelativeMouseMode() == SDL_TRUE) {
             return false;
         }
+        // Dragging a remote window across the bar must still reach the host.
+        if (event->state & ~m_UiButtons) return false;
         int lx = event->x - m_OriginX;
         int ly = event->y - m_OriginY;
         bool inside = isPointInUi(lx, ly);
@@ -146,66 +156,57 @@ public:
             m_HoveredId = hovered;
             render();
         }
-        return inside || m_OpenPanel != Panel::None;
+        return inside || m_OpenPanel != Panel::None || (event->state & m_UiButtons);
     }
 
     bool handleMouseButton(const SDL_MouseButtonEvent* event)
     {
-        if (SDL_GetRelativeMouseMode() == SDL_TRUE) {
-            return false;
-        }
-        int lx = event->x - m_OriginX;
-        int ly = event->y - m_OriginY;
-        bool inside = isPointInUi(lx, ly);
+        if (event->button < SDL_BUTTON_LEFT || event->button > SDL_BUTTON_X2) return false;
+        const Uint32 button = SDL_BUTTON(event->button);
+        const int lx = event->x - m_OriginX;
+        const int ly = event->y - m_OriginY;
 
-        if (!inside) {
-            if (m_OpenPanel != Panel::None) {
-                if (event->type == SDL_MOUSEBUTTONDOWN) {
-                    m_OpenPanel = Panel::None;
-                    if (!m_Pinned) {
-                        m_Expanded = false;
-                    }
-                    m_HoveredId = -1;
-                    m_HoveringUi = false;
-                    setCursorOverride(false);
+        // Route the release to whoever received the press, even if the pointer
+        // crossed the bar or the press itself dismissed a panel.
+        if (event->type == SDL_MOUSEBUTTONUP) {
+            if (!(m_UiButtons & button)) return false;
+            m_UiButtons &= ~button;
+            if (event->button == SDL_BUTTON_LEFT && m_PressedId >= 0) {
+                const int pressedId = m_PressedId;
+                m_PressedId = -1;
+                if (SDL_GetRelativeMouseMode() == SDL_FALSE && hitTest(lx, ly) == pressedId) {
+                    triggerAction(pressedId);
+                } else {
                     render();
                 }
-                return true;
             }
-            if (m_Expanded && !m_Pinned && event->type == SDL_MOUSEBUTTONDOWN) {
-                m_Expanded = false;
+            return true;
+        }
+
+        m_UiButtons &= ~button;
+        if (event->button == SDL_BUTTON_LEFT) m_PressedId = -1;
+        if (SDL_GetRelativeMouseMode() == SDL_TRUE) return false;
+
+        if (!isPointInUi(lx, ly)) {
+            const bool dismissPanel = m_OpenPanel != Panel::None;
+            if (dismissPanel) m_UiButtons |= button;
+            if (dismissPanel || (m_Expanded && !m_Pinned)) {
+                m_OpenPanel = Panel::None;
+                if (!m_Pinned) m_Expanded = false;
                 m_HoveredId = -1;
                 m_HoveringUi = false;
                 setCursorOverride(false);
                 render();
-                // Allow the click outside an unpinned bar to pass through to the desktop.
-                return false;
             }
-            return false;
+            // Outside clicks pass through when only the bar is visible.
+            return dismissPanel;
         }
 
-        if (event->button != SDL_BUTTON_LEFT) {
-            return true;
-        }
-
-        if (event->type == SDL_MOUSEBUTTONDOWN) {
+        m_UiButtons |= button;
+        if (event->button == SDL_BUTTON_LEFT) {
             m_PressedId = hitTest(lx, ly);
             render();
-            return true;
         }
-
-        if (event->type == SDL_MOUSEBUTTONUP) {
-            int releasedId = hitTest(lx, ly);
-            int clickedId = (releasedId == m_PressedId) ? releasedId : -1;
-            m_PressedId = -1;
-            if (clickedId >= 0) {
-                triggerAction(clickedId);
-            } else {
-                render();
-            }
-            return true;
-        }
-
         return true;
     }
 
@@ -272,6 +273,8 @@ private:
         ActKeyTaskMgr,
         ActKeyWinL,
         ActPasteClipboard,
+        ActPrivacy,
+        ActClipboardSync,
         ActToggleMouseMode,
         ActToggleStats,
         ActMinimize,
@@ -447,6 +450,10 @@ private:
         case ActToggleViewOnly:
             if (m_Callbacks.isViewOnly && m_Callbacks.setViewOnly) {
                 bool next = !m_Callbacks.isViewOnly();
+                if (next) {
+                    m_Privacy.stop();
+                    m_Clipboard.stop();
+                }
                 m_Callbacks.setViewOnly(next);
                 showToast(next ? QStringLiteral("已切换至仅观看模式") : QStringLiteral("已恢复远程控制"));
             }
@@ -551,6 +558,18 @@ private:
         case ActKeyWinL:
             sendRemoteCombo(0x4C, MODIFIER_META, QStringLiteral("Win+L"));
             return;
+        case ActPrivacy:
+        case ActClipboardSync: {
+            if (m_Callbacks.isViewOnly && m_Callbacks.isViewOnly()) return;
+            auto& tool = id == ActPrivacy ? m_Privacy : m_Clipboard;
+            if (tool.pending() || tool.active()) {
+                tool.stop();
+            } else {
+                tool.start(m_Address.address(), m_Address.port() + 2, m_Pin);
+            }
+            render();
+            return;
+        }
         case ActPasteClipboard:
             if (m_Callbacks.isViewOnly && m_Callbacks.isViewOnly()) {
                 showToast(QStringLiteral("仅观看模式下无法发送剪贴板"), true);
@@ -789,7 +808,7 @@ private:
             panelH = 318;
         } else if (m_Expanded && m_OpenPanel == Panel::Shortcuts) {
             panelW = std::min(390, std::max(300, winW - 24));
-            panelH = 260;
+            panelH = 286;
         }
 
         int toastW = 0;
@@ -1049,6 +1068,15 @@ private:
                            m_Pinned);
             drawPillButton(p, QRect(px + pad + halfW + gap, y, halfW, 32), ActMinimize,
                            QStringLiteral("最小化窗口"));
+            y += 38;
+            auto drawTool = [&](int x, int id, const QString& name, const DesktopSessionTool& tool) {
+                const auto status = tool.pending() ? QStringLiteral("连接中") :
+                    tool.active() ? QStringLiteral("开") : QStringLiteral("关");
+                drawPillButton(p, QRect(x, y, halfW, 32), id, name + QStringLiteral("：") + status,
+                               tool.active(), false, false, !viewOnly);
+            };
+            drawTool(px + pad, ActPrivacy, QStringLiteral("隐私屏"), m_Privacy);
+            drawTool(px + pad + halfW + gap, ActClipboardSync, QStringLiteral("剪贴板同步"), m_Clipboard);
 
             nextY += panelH + 6;
         }
@@ -1095,6 +1123,10 @@ private:
         }
     }
 
+    const NvAddress m_Address;
+    const QSslCertificate m_Pin;
+    DesktopSessionTool m_Privacy{DesktopSessionTool::Privacy};
+    DesktopSessionTool m_Clipboard{DesktopSessionTool::Clipboard};
     SDL_Window* m_Window = nullptr;
     StreamingPreferences* m_Prefs = nullptr;
     Callbacks m_Callbacks;
@@ -1117,6 +1149,7 @@ private:
 
     bool m_HoveringUi = false;
     bool m_CursorOverride = false;
+    Uint32 m_UiButtons = 0;
     int m_HoveredId = -1;
     int m_PressedId = -1;
 

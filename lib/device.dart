@@ -23,11 +23,17 @@ enum DeviceOs {
       values.firstWhere((e) => e.id == value, orElse: () => unknown);
 
   static DeviceOs infer({String? hostname, String? gpuType}) {
-    final lowerHost = (hostname ?? '').toLowerCase();
+    var lowerHost = (hostname ?? '').trim().toLowerCase();
+    // Older hosts advertised their default name as SM Remote (hostname).
+    const prefix = 'sm remote (';
+    if (lowerHost.startsWith(prefix) && lowerHost.endsWith(')')) {
+      lowerHost = lowerHost.substring(prefix.length, lowerHost.length - 1);
+    }
     final lowerGpu = (gpuType ?? '').toLowerCase();
     if (lowerGpu.contains('apple') ||
         lowerHost.contains('macbook') ||
         lowerHost.contains('mac mini') ||
+        lowerHost.contains('mac-mini') ||
         lowerHost.contains('imac') ||
         lowerHost.contains('mac-studio')) {
       return macos;
@@ -106,6 +112,8 @@ class DeviceProbeResult {
   final String? uniqueId;
 }
 
+typedef DeviceChange = Device Function(Device current);
+
 class Device {
   const Device({
     required this.name,
@@ -135,7 +143,10 @@ class Device {
 
   String get defaultName => lastSeenHostname ?? host;
   String get targetKey => '$host:$port';
-  String get displayAddress => port == defaultPort ? host : '$host:$port';
+  String get displayAddress {
+    if (port == defaultPort) return host;
+    return host.contains(':') ? '[$host]:$port' : '$host:$port';
+  }
 
   static final _label = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
   static final _hexOnly = RegExp(r'^[0-9a-fA-F]{12}$');
@@ -176,7 +187,7 @@ class Device {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return null;
     final hex = trimmed.replaceAll(RegExp(r'[:-]'), '');
-    if (!_hexOnly.hasMatch(hex)) {
+    if (!_hexOnly.hasMatch(hex) || hex == '000000000000') {
       throw const FormatException('MAC 地址格式无效，请输入如 AA:BB:CC:DD:EE:FF');
     }
     final upper = hex.toUpperCase();
@@ -187,9 +198,7 @@ class Device {
 
   static String? tryNormalizeMac(String? raw) {
     try {
-      final mac = normalizeMac(raw);
-      if (mac == '00:00:00:00:00:00') return null;
-      return mac;
+      return normalizeMac(raw);
     } on FormatException {
       return null;
     }
@@ -229,8 +238,6 @@ class Device {
       lastConnectedAt: lastConnectedAt ?? this.lastConnectedAt,
     );
   }
-
-  Future<bool> isReachable() async => (await probe()).online;
 
   Future<DeviceProbeResult> probe({
     Duration timeout = const Duration(seconds: 3),
@@ -315,6 +322,9 @@ class Device {
       ];
       final rawStream = map['streamOverride'];
       final rawPort = map['port'];
+      final rawOs = map['os'];
+      final rawMac = map['macAddress'];
+      final connectedAt = map['lastConnectedAt'];
       return Device(
         name: name.trim(),
         host: normalizeHost(host),
@@ -326,8 +336,8 @@ class Device {
         port: rawPort is int && rawPort >= 1 && rawPort <= 65535
             ? rawPort
             : defaultPort,
-        os: DeviceOs.fromId(map['os'] as String?),
-        macAddress: tryNormalizeMac(map['macAddress'] as String?),
+        os: rawOs is String ? DeviceOs.fromId(rawOs) : DeviceOs.unknown,
+        macAddress: rawMac is String ? tryNormalizeMac(rawMac) : null,
         lastSeenHostname: switch (map['lastSeenHostname']) {
           final String value when value.trim().isNotEmpty => value.trim(),
           _ => null,
@@ -336,8 +346,11 @@ class Device {
         streamOverride: rawStream is Map
             ? StreamSettings.fromJson(rawStream)
             : null,
-        lastConnectedAt: map['lastConnectedAt'] is int
-            ? map['lastConnectedAt'] as int
+        // DateTime accepts at most 100 million days from the Unix epoch.
+        lastConnectedAt: connectedAt is int &&
+                connectedAt >= 0 &&
+                connectedAt <= 100000000 * Duration.millisecondsPerDay
+            ? connectedAt
             : null,
       );
     }
@@ -348,15 +361,44 @@ class Device {
 class DeviceStore {
   static const _key = 'sm_remote.devices.v1';
   final _preferences = SharedPreferencesAsync();
+  String? _originalData;
+
+  bool get hasSkippedRecords => _originalData != null;
 
   Future<List<Device>> load() async {
     final data = await _preferences.getString(_key);
+    _originalData = null;
     if (data == null) return [];
-    final decoded = jsonDecode(data);
-    if (decoded is! List) throw const FormatException('设备列表无效');
-    return decoded.map(Device.fromJson).toList();
+    Object? decoded;
+    try {
+      decoded = jsonDecode(data);
+    } on FormatException {
+      // Keep the original, just as for a non-list JSON value below.
+    }
+    if (decoded is! List) {
+      _originalData = data;
+      return [];
+    }
+    final devices = <Device>[];
+    final targets = <String>{};
+    for (final record in decoded) {
+      try {
+        final device = Device.fromJson(record);
+        if (targets.add(device.targetKey)) devices.add(device);
+      } on FormatException {
+        // One malformed entry must not block access to the other devices.
+      }
+    }
+    if (devices.length != decoded.length) _originalData = data;
+    return devices;
   }
 
-  Future<void> save(List<Device> devices) =>
-      _preferences.setString(_key, jsonEncode(devices));
+  Future<void> save(List<Device> devices) async {
+    // Background refreshes can save before the user makes the first edit.
+    if (_originalData case final String original) {
+      await _preferences.setString('$_key.backup', original);
+      _originalData = null;
+    }
+    await _preferences.setString(_key, jsonEncode(devices));
+  }
 }

@@ -96,8 +96,10 @@ final class NnMouseControls {
             container.setTranslationY(0f);
             offsetX = 0f;
             offsetY = 0f;
-        } else {
+        } else if (container.getWidth() > 0 && root.getWidth() > 0) {
             clampTranslation();
+        } else {
+            container.post(this::clampTranslation);
         }
     }
 
@@ -114,10 +116,16 @@ final class NnMouseControls {
     }
 
     private void clampTranslation() {
-        int maxW = Math.max(0, root.getWidth() - container.getWidth());
-        int maxH = Math.max(0, root.getHeight() - container.getHeight());
-        offsetX = Math.max(-maxW, Math.min(0f, offsetX));
-        offsetY = Math.max(-maxH, Math.min(dp(10), offsetY));
+        if (root.getWidth() <= 0 || root.getHeight() <= 0 || container.getWidth() <= 0 || container.getHeight() <= 0) {
+            return;
+        }
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) container.getLayoutParams();
+        int minX = -Math.max(0, root.getWidth() - params.rightMargin - container.getWidth());
+        int maxX = Math.max(0, params.rightMargin - dp(6));
+        int minY = -Math.max(0, root.getHeight() - params.bottomMargin - container.getHeight());
+        int maxY = Math.max(0, params.bottomMargin - dp(6));
+        offsetX = Math.max(minX, Math.min(maxX, offsetX));
+        offsetY = Math.max(minY, Math.min(maxY, offsetY));
         container.setTranslationX(offsetX);
         container.setTranslationY(offsetY);
     }

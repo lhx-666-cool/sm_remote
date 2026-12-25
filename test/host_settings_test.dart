@@ -1,10 +1,115 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:sm_remote/autostart.dart';
+import 'package:sm_remote/host_runtime.dart';
 import 'package:sm_remote/host_settings.dart';
+import 'package:sm_remote/host_settings_ui.dart';
+import 'package:sm_remote/host_ui.dart';
+
+class _RunningHost extends HostRuntime {
+  @override
+  bool running = true;
+
+  @override
+  String displayName = '会议室';
+
+  @override
+  Future<void> stop() async {
+    running = false;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> start() async {
+    displayName = HostSettings.defaultName;
+    running = true;
+    notifyListeners();
+  }
+
+  List<HostPeer> requests = const [HostPeer(id: 'request', name: '平板')];
+  Future<List<HostPeer>>? delayedPoll;
+
+  @override
+  Future<List<HostPeer>> pending() => delayedPoll ?? Future.value(requests);
+
+  @override
+  Future<List<HostPeer>> clients() async => const [];
+
+  @override
+  Future<bool> cancelPairing(String id) async {
+    requests = requests.where((peer) => peer.id != id).toList();
+    return true;
+  }
+}
 
 void main() {
+  testWidgets('port preview only lists ports for a valid base port', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: HostSettingsPage(
+          initial: HostSettings(privacyScreen: true),
+          running: false,
+        ),
+      ),
+    );
+    final port = find.widgetWithText(TextFormField, '服务基础端口（默认 47989）');
+    for (final value in ['', '80', '65535']) {
+      await tester.enterText(port, value);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('之间的端口号'), findsOneWidget);
+      expect(find.text('实际占用端口'), findsNothing);
+    }
+    await tester.enterText(port, '48989');
+    await tester.pumpAndSettle();
+    expect(find.text('HTTP 48989'), findsOneWidget);
+    expect(find.text('会话工具 TCP 48991'), findsOneWidget);
+  });
+  testWidgets('a previously saved name takes effect on explicit restart', (
+    tester,
+  ) async {
+    final host = _RunningHost();
+    addTearDown(host.dispose);
+    await tester.pumpWidget(MaterialApp(home: HostPage(runtime: host)));
+    await tester.pumpAndSettle();
+    expect(find.text('会议室'), findsOneWidget);
+    await tester.tap(find.byTooltip('修改被控端名称'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存并重启被控'));
+    await tester.pumpAndSettle();
+    expect(find.text(HostSettings.defaultName), findsOneWidget);
+    expect(find.text('运行中'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('an earlier poll cannot restore an ignored request', (
+    tester,
+  ) async {
+    final host = _RunningHost();
+    addTearDown(host.dispose);
+    await tester.binding.setSurfaceSize(const Size(900, 1400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MaterialApp(home: HostPage(runtime: host)));
+    await tester.pumpAndSettle();
+    final oldRequests = host.requests;
+    final delayed = Completer<List<HostPeer>>();
+    host.delayedPoll = delayed.future;
+    await tester.tap(find.byTooltip('刷新配对状态'));
+    await tester.pump();
+    host.delayedPoll = null;
+    await tester.tap(find.text('忽略'));
+    await tester.pumpAndSettle();
+    expect(find.text('平板'), findsNothing);
+    delayed.complete(oldRequests);
+    await tester.pumpAndSettle();
+    expect(find.text('平板'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
   test(
     'imports only safe scalar settings and falls back on unsupported values',
     () {
@@ -77,9 +182,30 @@ void main() {
       contains('sunshine_name = 书房电脑'),
     );
     final reset = settings.copyWith(name: '');
-    expect(reset.displayName, HostSettings.defaultName);
+    final hostname = Platform.localHostname.replaceAll(
+      RegExp(r'[^a-zA-Z0-9_.-]'),
+      '-',
+    );
+    expect(reset.displayName, hostname);
+    expect(
+      reset.sunshineOptions().split('\n'),
+      contains('sunshine_name = $hostname'),
+    );
     expect(reset.port, 48989);
     expect(reset.autoStartHost, isTrue);
+  });
+
+  test('session tools require explicit opt-in and survive unrelated edits', () {
+    final invalid = HostSettings.fromJson({'privacyScreen': 1, 'clipboardSync': 'true'});
+    expect(invalid.privacyScreen, isFalse);
+    expect(invalid.clipboardSync, isFalse);
+    final renamed = HostSettings.fromJson({
+      'privacyScreen': true,
+      'clipboardSync': true,
+    }).copyWith(name: '工作站');
+    expect(renamed.privacyScreen, isTrue);
+    expect(renamed.clipboardSync, isTrue);
+    expect(renamed.copyWith(privacyScreen: false).clipboardSync, isTrue);
   });
 
   test('accepts kms capture option on Linux', () {

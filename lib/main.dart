@@ -13,6 +13,7 @@ import 'host_settings.dart';
 import 'host_ui.dart';
 import 'session.dart';
 import 'stream_settings.dart';
+import 'update_ui.dart';
 
 void main(List<String> args) =>
     runApp(MainApp(autostart: args.contains('--autostart')));
@@ -30,16 +31,8 @@ class MainApp extends StatelessWidget {
       locale: const Locale('zh', 'CN'),
       supportedLocales: const [Locale('zh', 'CN')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: AppColors.accent),
-        fontFamilyFallback: const [
-          'PingFang SC',
-          'Microsoft YaHei',
-          'Noto Sans CJK SC',
-          'sans-serif',
-        ],
-      ),
-      home: _Library(autostart: autostart),
+      theme: appTheme(),
+      home: StartupCheck(child: _Library(autostart: autostart)),
     );
   }
 }
@@ -128,7 +121,6 @@ class _LibraryState extends State<_Library> {
         barrierDismissible: false,
         builder: (_) => StreamSettingsDialog(initial: settings),
       );
-      if (mounted) setState(() {});
     } on Exception {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -145,6 +137,9 @@ class _LibraryState extends State<_Library> {
           _devices = devices;
           _loadError = null;
         });
+        if (_store.hasSkippedRecords) {
+          _startupError('已跳过无效或重复的设备记录，下次保存前会备份原始列表。');
+        }
       }
     } catch (error) {
       if (mounted) setState(() => _loadError = error);
@@ -157,6 +152,7 @@ class _LibraryState extends State<_Library> {
     final task = _saveQueue.then((_) async {
       final current = _devices ?? const <Device>[];
       final next = transform(current);
+      if (identical(current, next)) return;
       await _store.save(next);
       if (mounted) setState(() => _devices = next);
     });
@@ -164,15 +160,22 @@ class _LibraryState extends State<_Library> {
     return task;
   }
 
-  Future<void> _updateDevice(Device updated, {String? previousKey}) async {
-    final key = previousKey ?? updated.targetKey;
+  Future<Device?> _updateDevice(String key, DeviceChange change) async {
+    Device? result;
     await _mutateDevices((current) {
+      final index = current.indexWhere((d) => d.targetKey == key);
+      if (index == -1) return current;
+      // Apply just this edit after all earlier saves, including background probes.
+      final updated = change(current[index]);
+      result = updated;
+      if (identical(current[index], updated)) return current;
       if (key != updated.targetKey &&
           current.any((d) => d.targetKey == updated.targetKey)) {
         throw const FormatException('目标地址与端口已存在');
       }
-      return [for (final d in current) d.targetKey == key ? updated : d];
+      return [...current]..[index] = updated;
     });
+    return result;
   }
 
   @override

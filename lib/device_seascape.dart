@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'device.dart';
 
-/// Vector cover shared by the device thumbnails and the connection panel.
+/// Harbor illustration for the first connection and online hosts.
 class DeviceSeascape extends StatelessWidget {
   const DeviceSeascape({super.key});
 
@@ -281,7 +281,7 @@ class _HarborPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
-    // The same composition fits both the short thumbnails and the hero.
+    // Stretch the terrain to fill the panel, but keep the lighthouse upright.
     canvas.save();
     canvas.scale(size.width / 600, size.height / 320);
     final brush = Paint();
@@ -558,9 +558,9 @@ class _HarborPainter extends CustomPainter {
     ]);
     // Paint the lantern and tower above the outer edge of the headland.
     canvas.save();
-    canvas.translate(30, 231);
-    canvas.scale(1, 1.04);
-    canvas.translate(0, -231);
+    canvas.translate(490, 231);
+    canvas.scale((size.height * 600 / (size.width * 320)).clamp(.45, 1.2), 1.04);
+    canvas.translate(-518, -231);
     gradient(const Rect.fromLTWH(503, 57, 30, 19), const [
       Color(0xfff7fbf4),
       Color(0xff9cc3c5),

@@ -1,6 +1,10 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:sm_remote/device.dart';
 import 'package:sm_remote/discovery.dart';
 import 'package:sm_remote/stream_config.dart';
@@ -11,6 +15,12 @@ void main() {
     expect(Device.normalizeHost(' Studio-PC.local. '), 'studio-pc.local');
     expect(Device.normalizeHost('[::1]'), '::1');
     expect(Device.normalizeHost('192.168.1.20'), '192.168.1.20');
+  });
+
+  test('IPv6 addresses with non-default ports copy as a single endpoint', () {
+    const device = Device(name: '书房', host: '2001:db8::1', port: 48989);
+    expect(device.displayAddress, '[2001:db8::1]:48989');
+    expect(device.copyWith(port: Device.defaultPort).displayAddress, device.host);
   });
 
   test('URLs, option strings and invalid addresses cannot become targets', () {
@@ -32,6 +42,52 @@ void main() {
         reason: value,
       );
     }
+  });
+
+  group('device list recovery', () {
+    const key = 'sm_remote.devices.v1';
+
+    setUp(() {
+      final previous = SharedPreferencesAsyncPlatform.instance;
+      addTearDown(() => SharedPreferencesAsyncPlatform.instance = previous);
+      SharedPreferencesAsyncPlatform.instance =
+          InMemorySharedPreferencesAsync.empty();
+    });
+
+    test('one bad entry or duplicate does not hide other devices', () async {
+      final original = jsonEncode([
+        {'name': '书房', 'host': 'Studio.local.'},
+        {'name': '损坏', 'host': 'pc/path'},
+        null,
+        {'name': '重复', 'host': 'studio.local', 'port': 47989},
+        {'name': '客厅', 'host': 'studio.local', 'port': 48989},
+      ]);
+      final prefs = SharedPreferencesAsync();
+      await prefs.setString(key, original);
+      final store = DeviceStore();
+      final devices = await store.load();
+      expect(devices.map((d) => d.name), ['书房', '客厅']);
+      expect(store.hasSkippedRecords, isTrue);
+      expect(await prefs.getString(key), original);
+      await store.save(devices);
+      await store.save([devices.last]);
+      expect(await prefs.getString('$key.backup'), original);
+      expect((await store.load()).single.name, '客厅');
+      expect(store.hasSkippedRecords, isFalse);
+    });
+
+    test('unreadable JSON is preserved before a new list is saved', () async {
+      final prefs = SharedPreferencesAsync();
+      for (final original in ['[{', '{}']) {
+        await prefs.setString(key, original);
+        final store = DeviceStore();
+        expect(await store.load(), isEmpty);
+        expect(store.hasSkippedRecords, isTrue);
+        await store.save([const Device(name: '电脑', host: 'pc.local')]);
+        expect(await prefs.getString('$key.backup'), original);
+        expect((await DeviceStore().load()).single.host, 'pc.local');
+      }
+    });
   });
 
   test('old records keep the host and discard the selected application', () {
@@ -95,9 +151,30 @@ void main() {
     expect(decoded.streamOverride?.bitrate, 30000);
   });
 
+  test('invalid optional fields leave the host and usable settings intact', () {
+    final device = Device.fromJson({
+      'name': '书房',
+      'host': 'studio.local',
+      'os': 2,
+      'macAddress': false,
+      'lastConnectedAt': 8640000000000001,
+      'streamOverride': {'displayMode': 1, 'videoDecoder': [], 'fps': 90},
+    });
+    expect(device.name, '书房');
+    expect(device.host, 'studio.local');
+    expect(device.os, DeviceOs.unknown);
+    expect(device.macAddress, isNull);
+    expect(device.lastConnectedAt, isNull);
+    expect(device.streamOverride?.fps, 90);
+    expect(device.streamOverride?.displayMode, DesktopDisplayMode.windowed);
+    expect(device.streamOverride?.videoDecoder, DesktopVideoDecoder.auto);
+  });
+
   test('MAC normalization and Wake-on-LAN magic packet generation', () {
     expect(Device.normalizeMac('aabbccddeeff'), 'AA:BB:CC:DD:EE:FF');
     expect(Device.tryNormalizeMac('00:00:00:00:00:00'), isNull);
+    expect(() => Device.normalizeMac('00-00-00-00-00-00'), throwsFormatException);
+    expect(() => WakeOnLan.buildMagicPacket('000000000000'), throwsFormatException);
     expect(() => Device.normalizeMac('invalid-mac'), throwsFormatException);
     expect(Device.normalizePort(''), 47989);
     expect(Device.normalizePort('48989'), 48989);
@@ -112,6 +189,11 @@ void main() {
 
   test('OS inference handles common desktop hostnames and GPUs', () {
     expect(DeviceOs.infer(hostname: 'DESKTOP-M903A1N'), DeviceOs.windows);
+    expect(
+      DeviceOs.infer(hostname: 'SM Remote (DESKTOP-M903A1N)'),
+      DeviceOs.windows,
+    );
+    expect(DeviceOs.infer(hostname: 'SM Remote (Mac-mini)'), DeviceOs.macos);
     expect(DeviceOs.infer(hostname: 'Mac-mini', gpuType: 'Apple M2'), DeviceOs.macos);
     expect(DeviceOs.infer(hostname: 'ubuntu-workstation'), DeviceOs.linux);
   });

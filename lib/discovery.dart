@@ -195,10 +195,11 @@ class LanDiscovery {
         if (!completer.isCompleted) completer.complete();
       });
       final sub = socket.listen((event) {
-        if (event == RawSocketEvent.read) {
-          final datagram = socket?.receive();
-          if (datagram != null &&
-              datagram.address.type == InternetAddressType.IPv4 &&
+        if (event != RawSocketEvent.read) return;
+        for (var datagram = socket?.receive();
+            datagram != null;
+            datagram = socket?.receive()) {
+          if (datagram.address.type == InternetAddressType.IPv4 &&
               !datagram.address.isLoopback) {
             final parsedPorts = parseMdnsSrvPorts(datagram.data);
             if (parsedPorts.isEmpty) {
@@ -241,6 +242,7 @@ class LanDiscovery {
         if ((len & 0xC0) == 0xC0) {
           return p + 2 <= data.length ? p + 2 : null;
         }
+        if ((len & 0xC0) != 0) return null;
         p += 1 + len;
       }
       return null;

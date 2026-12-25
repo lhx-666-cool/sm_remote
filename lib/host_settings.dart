@@ -66,12 +66,16 @@ class HostSettings {
     this.mouse = true,
     this.controller = true,
     this.requireEncryption = true,
+    this.privacyScreen = false,
+    this.clipboardSync = false,
     this.autoStartHost = false,
     this.quickApps = const [],
   });
 
-  static final defaultName =
-      'SM Remote (${Platform.localHostname.replaceAll(RegExp(r'[^a-zA-Z0-9_.-]'), '-')})';
+  static final defaultName = Platform.localHostname.replaceAll(
+    RegExp(r'[^a-zA-Z0-9_.-]'),
+    '-',
+  );
 
   String get displayName => name.isEmpty ? defaultName : name;
 
@@ -88,6 +92,8 @@ class HostSettings {
       mouse,
       controller,
       requireEncryption,
+      privacyScreen,
+      clipboardSync,
       autoStartHost;
   final List<HostAppEntry> quickApps;
 
@@ -156,6 +162,8 @@ class HostSettings {
     bool? mouse,
     bool? controller,
     bool? requireEncryption,
+    bool? privacyScreen,
+    bool? clipboardSync,
     bool? autoStartHost,
     List<HostAppEntry>? quickApps,
   }) => HostSettings(
@@ -173,6 +181,8 @@ class HostSettings {
     mouse: mouse ?? this.mouse,
     controller: controller ?? this.controller,
     requireEncryption: requireEncryption ?? this.requireEncryption,
+    privacyScreen: privacyScreen ?? this.privacyScreen,
+    clipboardSync: clipboardSync ?? this.clipboardSync,
     autoStartHost: autoStartHost ?? this.autoStartHost,
     quickApps: quickApps ?? this.quickApps,
   );
@@ -231,6 +241,8 @@ class HostSettings {
       mouse: enabled('mouse'),
       controller: enabled('controller'),
       requireEncryption: enabled('requireEncryption'),
+      privacyScreen: values['privacyScreen'] == true,
+      clipboardSync: values['clipboardSync'] == true,
       autoStartHost: values['autoStartHost'] == true,
       quickApps: apps,
     );
@@ -253,6 +265,8 @@ class HostSettings {
       'mouse': mouse,
       'controller': controller,
       'requireEncryption': requireEncryption,
+      if (privacyScreen) 'privacyScreen': true,
+      if (clipboardSync) 'clipboardSync': true,
       if (autoStartHost) 'autoStartHost': true,
       if (quickApps.isNotEmpty)
         'quickApps': quickApps.map((app) => app.toJson()).toList(),

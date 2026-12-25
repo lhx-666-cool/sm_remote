@@ -253,6 +253,10 @@ final class NnKeyboard {
         return shown;
     }
 
+    boolean isImeInputActive() {
+        return shown && mode == MODE_IME;
+    }
+
     void show() {
         if (shown || !root.isShown() || !game.canSendSessionInput()) {
             return;
@@ -288,6 +292,7 @@ final class NnKeyboard {
         if (previousFullscreen) {
             window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         }
+        game.setImeInputActive(false);
         game.restoreSessionFocus();
         if (onVisibilityChanged != null) {
             onVisibilityChanged.run();
@@ -304,6 +309,7 @@ final class NnKeyboard {
 
         Window window = game.getWindow();
         if (mode == MODE_IME) {
+            game.setImeInputActive(true);
             window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
             root.getViewTreeObserver().removeOnGlobalLayoutListener(imeLayoutListener);
@@ -323,6 +329,7 @@ final class NnKeyboard {
             if (previousFullscreen) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
             }
+            game.setImeInputActive(false);
             game.restoreSessionFocus();
         }
     }
@@ -597,7 +604,7 @@ final class NnKeyboard {
         nav.addView(tapKey("End", KeyEvent.KEYCODE_MOVE_END, true), keyLp(1f));
         nav.addView(tapKey("PgUp", KeyEvent.KEYCODE_PAGE_UP, true), keyLp(1f));
         nav.addView(tapKey("PgDn", KeyEvent.KEYCODE_PAGE_DOWN, true), keyLp(1f));
-        nav.addView(tapKey("PrtSc", KeyEvent.KEYCODE_SYSRQ, true), keyLp(1f));
+        nav.addView(tapKey("PrtSc", KeyEvent.KEYCODE_SCREENSHOT, true), keyLp(1f));
         parent.addView(nav, rowLp());
 
         LinearLayout edit = keyRow();
@@ -648,15 +655,46 @@ final class NnKeyboard {
             return;
         }
         String[] lines = text.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
-        for (int i = 0; i < lines.length; i++) {
-            if (!lines[i].isEmpty()) {
-                game.sendSessionText(lines[i]);
+        if (lines.length <= 40) {
+            for (int i = 0; i < lines.length; i++) {
+                if (!lines[i].isEmpty()) {
+                    game.sendSessionText(lines[i]);
+                }
+                if (i + 1 < lines.length) {
+                    game.sendSessionKeyTap(KeyEvent.KEYCODE_ENTER, 0);
+                }
             }
-            if (i + 1 < lines.length) {
-                game.sendSessionKeyTap(KeyEvent.KEYCODE_ENTER, 0);
-            }
+            Toast.makeText(game, "已发送剪贴板文本", Toast.LENGTH_SHORT).show();
+            return;
         }
-        Toast.makeText(game, "已发送剪贴板文本", Toast.LENGTH_SHORT).show();
+        // Pace multi-line pastes so moonlight-common-c's 150-packet input queue never overflows.
+        Toast.makeText(game, "正在分批发送剪贴板文本…", Toast.LENGTH_SHORT).show();
+        final int[] index = {0};
+        Runnable pump = new Runnable() {
+            @Override
+            public void run() {
+                if (!game.canSendSessionInput()) {
+                    return;
+                }
+                int sent = 0;
+                while (index[0] < lines.length && sent < 15) {
+                    int i = index[0]++;
+                    if (!lines[i].isEmpty()) {
+                        game.sendSessionText(lines[i]);
+                    }
+                    if (i + 1 < lines.length) {
+                        game.sendSessionKeyTap(KeyEvent.KEYCODE_ENTER, 0);
+                    }
+                    sent++;
+                }
+                if (index[0] < lines.length) {
+                    handler.postDelayed(this, 800);
+                } else {
+                    Toast.makeText(game, "已发送剪贴板文本", Toast.LENGTH_SHORT).show();
+                }
+            }
+        };
+        handler.post(pump);
     }
 
     private TextView specKey(KeySpec spec) {
@@ -842,14 +880,17 @@ final class NnKeyboard {
     }
 
     private void refreshKeyLabels() {
-        boolean shifted = capsLock ^ (((armedModifiers | lockedModifiers) & KeyboardPacket.MODIFIER_SHIFT) != 0);
+        boolean shiftActive = ((armedModifiers | lockedModifiers) & KeyboardPacket.MODIFIER_SHIFT) != 0;
         for (KeySlot slot : pcKeys) {
             if (fnMode && slot.spec.fnLabel != null) {
                 slot.view.setText(slot.spec.fnLabel);
             } else if (symbolMode) {
                 slot.view.setText(slot.spec.symbol);
             } else {
-                slot.view.setText(shifted ? slot.spec.shifted : slot.spec.normal);
+                boolean isLetter = slot.spec.normal.length() == 1
+                        && Character.isLetter(slot.spec.normal.charAt(0));
+                boolean useShifted = isLetter ? (capsLock ^ shiftActive) : shiftActive;
+                slot.view.setText(useShifted ? slot.spec.shifted : slot.spec.normal);
             }
         }
         if (capsBtn != null) {

@@ -18,12 +18,29 @@ abstract final class AutoStart {
     if (Platform.isLinux) {
       final file = _linuxDesktopFile();
       if (!await file.exists()) return false;
-      final entry = await file.readAsString();
-      return entry.contains(_linuxExec(_linuxExecutable)) &&
-          !RegExp(
-            r'^(Hidden=true|X-GNOME-Autostart-enabled=false)\s*$',
-            multiLine: true,
-          ).hasMatch(entry);
+      // Only the main group controls login; comments and desktop actions can
+      // contain the same command. XDG permits whitespace around '='.
+      var inEntry = false;
+      String? exec;
+      for (final raw in await file.readAsLines()) {
+        final line = raw.trim();
+        if (line.startsWith('[')) {
+          if (inEntry) break;
+          inEntry = line == '[Desktop Entry]';
+          continue;
+        }
+        if (!inEntry || line.startsWith('#')) continue;
+        final separator = line.indexOf('=');
+        if (separator < 0) continue;
+        final key = line.substring(0, separator).trimRight();
+        final value = line.substring(separator + 1).trimLeft();
+        if (key == 'Exec') exec = value;
+        if ((key == 'Hidden' && value == 'true') ||
+            (key == 'X-GNOME-Autostart-enabled' && value == 'false')) {
+          return false;
+        }
+      }
+      return exec == _linuxExec(_linuxExecutable);
     }
     if (Platform.isMacOS) {
       return _macPlistFile().exists();
@@ -169,7 +186,7 @@ abstract final class AutoStart {
         .replaceAll('\r', r'\r');
     // GIO checks the first token for existence before expanding %% to %.
     final prefix = executable.contains('%') ? '/usr/bin/env -- ' : '';
-    return 'Exec=$prefix"$escaped" --autostart\n';
+    return '$prefix"$escaped" --autostart';
   }
 
   /// Formats an XDG `.desktop` autostart file using desktop-entry Exec quoting.
@@ -179,7 +196,7 @@ abstract final class AutoStart {
         'Version=1.0\n'
         'Name=SM 远程\n'
         'Comment=SM Remote Desktop Host\n'
-        '${_linuxExec(executable)}'
+        'Exec=${_linuxExec(executable)}\n'
         'Terminal=false\n'
         'Categories=Network;RemoteAccess;\n'
         'X-GNOME-Autostart-enabled=true\n';

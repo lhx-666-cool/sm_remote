@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import 'host_settings.dart';
+import 'session_tools.dart';
 
 class HostPeer {
   const HostPeer({required this.id, required this.name, this.address});
@@ -15,6 +16,13 @@ class HostPeer {
   final String id;
   final String name;
   final String? address;
+
+  static String? validateName(String name) {
+    final label = name.trim();
+    if (label.isEmpty) return '请输入设备名称';
+    if (utf8.encode(label).length > 128) return '设备名称不能超过 128 字节';
+    return null;
+  }
 }
 
 /// Opt-in Sunshine host. The packaged launcher keeps Sunshine tied to the
@@ -37,14 +45,17 @@ class HostRuntime extends ChangeNotifier {
   Future<void>? _starting;
   Future<void>? _stopping;
   RandomAccessFile? _lock;
-  int _activePort = HostSettings.defaultPort;
+  HostSettings _activeSettings = const HostSettings();
   bool _ready = false;
   bool _disposed = false;
   bool _wanted = false;
   String? _lastError;
 
   bool get running => _ready;
-  int get port => _activePort;
+  int get port => _activeSettings.port;
+  String get displayName => _activeSettings.displayName;
+  bool get privacyActive => _host?.tools?.privacyActive ?? false;
+  bool get clipboardActive => _host?.tools?.clipboardActive ?? false;
   String? get lastError => _lastError;
 
   Future<void> start() async {
@@ -74,7 +85,7 @@ class HostRuntime extends ChangeNotifier {
       }
       final settings = await HostSettings.load();
       final basePort = settings.port;
-      _activePort = basePort;
+      _activeSettings = settings;
       await _checkPorts(basePort);
       _checkWanted();
       if (_owner != null) throw StateError('另一个窗口正在管理主机');
@@ -150,10 +161,16 @@ install_steam_audio_drivers = disabled
         if (exitCode != null) throw StateError(host.exitMessage(exitCode));
         host.checkCapture();
         if (host.api == null && await certificate.exists()) {
-          final pem = await certificate.readAsString();
-          final match = RegExp(r'-----BEGIN CERTIFICATE-----\s*([\s\S]+?)\s*-----END CERTIFICATE-----').firstMatch(pem);
-          if (match != null) {
-            host.pinCertificate(base64.decode(match[1]!.replaceAll(RegExp(r'\s+'), '')));
+          try {
+            final pem = await certificate.readAsString();
+            final match = RegExp(r'-----BEGIN CERTIFICATE-----\s*([\s\S]+?)\s*-----END CERTIFICATE-----').firstMatch(pem);
+            if (match != null) {
+              host.pinCertificate(base64.decode(match[1]!.replaceAll(RegExp(r'\s+'), '')));
+            }
+          } on FileSystemException {
+            // Sunshine may still be writing server.crt (e.g., Windows file lock).
+          } on FormatException {
+            // Retry on the next tick once the PEM write completes.
           }
         }
         if (host.api != null) {
@@ -171,6 +188,17 @@ install_steam_audio_drivers = disabled
             _checkWanted();
             host.checkCapture();
             if (host.exitCode == null) {
+              if (settings.privacyScreen || settings.clipboardSync) {
+                final tools = await SessionTools.start(
+                  settings,
+                  launch.state,
+                  _file(bundle.root, Platform.isWindows ? 'sm-privacy.exe' : 'sm-privacy'),
+                  _notify,
+                );
+                host.attachTools(tools);
+                _checkWanted();
+                if (host.exitCode != null) throw StateError(host.exitMessage(host.exitCode!));
+              }
               _ready = true;
               _notify();
               return;
@@ -342,14 +370,12 @@ install_steam_audio_drivers = disabled
       throw ArgumentError('无效的配对请求 ID');
     }
     if (!RegExp(r'^[0-9]{4}$').hasMatch(pin)) throw ArgumentError('PIN 必须为四位数字');
-    final label = name.trim();
-    if (label.isEmpty || utf8.encode(label).length > 128) {
-      throw ArgumentError('设备名称须为 1 到 128 字节');
-    }
+    final error = HostPeer.validateName(name);
+    if (error != null) throw ArgumentError(error);
     final result = await _runningHost.request('POST', '/api/pin', payload: {
       'pairing_id': id,
       'pin': pin,
-      'name': label,
+      'name': name.trim(),
     }, timeout: const Duration(seconds: 14));
     if (result['status'] != true) {
       throw StateError('配对未完成。请核对 PIN，并确认客户端仍在等待配对。');
@@ -370,8 +396,26 @@ install_steam_audio_drivers = disabled
       'enabled': false,
     });
     if (disabled['status'] != true) throw StateError('该设备已取消配对或不存在');
+    host.tools?.disconnect();
     final result = await host.request('POST', '/api/clients/unpair', payload: {'uuid': id});
     if (result['status'] != true) throw StateError('该设备已取消配对或不存在');
+  }
+
+  @visibleForTesting
+  static Future<String> readTailText(File file, {int maxChars = 12000}) async {
+    final handle = await file.open(mode: FileMode.read);
+    try {
+      final length = await handle.length();
+      final maxBytes = maxChars * 4;
+      final start = length > maxBytes ? length - maxBytes : 0;
+      if (start > 0) await handle.setPosition(start);
+      final bytes = await handle.read(length - start);
+      final content = utf8.decode(bytes, allowMalformed: true);
+      if (content.length <= maxChars) return content;
+      return content.substring(content.length - maxChars);
+    } finally {
+      await handle.close();
+    }
   }
 
   Future<String> readRecentLog({int maxChars = 12000}) async {
@@ -381,9 +425,7 @@ install_steam_audio_drivers = disabled
       final launch = bundle.stateDirectory(data);
       final log = _file(launch, 'sunshine.log');
       if (!await log.exists()) return '暂无运行日志';
-      final content = await log.readAsString();
-      if (content.length <= maxChars) return content;
-      return content.substring(content.length - maxChars);
+      return await readTailText(log, maxChars: maxChars);
     } on Exception catch (error) {
       return '无法读取运行日志：$error';
     }
@@ -517,8 +559,23 @@ class _Launch {
 
 class _HostProcess {
   _HostProcess(this.process, this.authorization, this.basePort) {
-    process.stdout.listen(_record);
-    process.stderr.listen(_record);
+    process.stdout
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter())
+        .listen((line) {
+          _record('$line\n');
+          // Pinned Sunshine control-channel events (not app launch/quit:
+          // the Desktop app can remain running across stream resumes).
+          if (line.endsWith('Info: CLIENT CONNECTED')) {
+            _streaming = true;
+            unawaited(tools?.connected());
+          } else if (line.endsWith('Info: CLIENT DISCONNECTED') ||
+              line.endsWith(': Ping Timeout') || line.endsWith('Info: Process terminated')) {
+            _streaming = false;
+            tools?.disconnect();
+          }
+        });
+    process.stderr.transform(const Utf8Decoder(allowMalformed: true)).listen(_record);
     unawaited(process.stdin.done.then<void>((_) {}, onError: (Object _) {}));
     exited = process.exitCode.then((code) => exitCode = code);
   }
@@ -528,13 +585,21 @@ class _HostProcess {
   final int basePort;
   late final Future<int> exited;
   HttpClient? api;
+  SessionTools? tools;
   int? exitCode;
   String _output = '';
   bool _stopping = false;
   bool _captureFailed = false;
+  bool _streaming = false;
 
-  void _record(List<int> data) {
-    _output += utf8.decode(data, allowMalformed: true);
+  void attachTools(SessionTools channel) {
+    tools = channel;
+    // Sunshine can accept a stream before the companion finishes binding.
+    if (_streaming) unawaited(channel.connected());
+  }
+
+  void _record(String data) {
+    _output += data;
     if (_output.contains('Video failed to find working encoder')) {
       _captureFailed = true;
     }
@@ -616,11 +681,22 @@ class _HostProcess {
 
   Future<void> shutdown() async {
     requestStop();
+    await tools?.close();
     try {
       await exited.timeout(const Duration(seconds: 8));
     } on TimeoutException {
       process.kill(ProcessSignal.sigterm);
-      await exited;
+      try {
+        await exited.timeout(const Duration(seconds: 2));
+      } on TimeoutException {
+        if (!Platform.isWindows) {
+          process.kill(ProcessSignal.sigkill);
+          await exited.timeout(
+            const Duration(seconds: 2),
+            onTimeout: () => -1,
+          );
+        }
+      }
     }
   }
 }

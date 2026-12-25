@@ -32,6 +32,7 @@ else()
 endif()
 if(NOT EXISTS "${host_stage}/${host_helper}"
    OR NOT EXISTS "${host_stage}/${host_supervisor}"
+   OR NOT EXISTS "${host_stage}/sm-privacy${CMAKE_EXECUTABLE_SUFFIX}"
    OR NOT EXISTS "${host_stage}/licenses/SunshineSrc-v2026.914.233613.tar.gz")
   message(FATAL_ERROR "Missing private Sunshine runtime for ${os}-${arch}. Run python tools/host_stage.py before building Flutter.")
 endif()

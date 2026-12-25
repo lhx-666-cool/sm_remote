@@ -42,25 +42,32 @@ final class NnScreenshot {
         thread.start();
         Handler bgHandler = new Handler(thread.getLooper());
         Handler mainHandler = new Handler(Looper.getMainLooper());
-        PixelCopy.request(surfaceView, bitmap, copyResult -> {
-            if (copyResult != PixelCopy.SUCCESS) {
-                bitmap.recycle();
-                thread.quitSafely();
-                mainHandler.post(() -> Toast.makeText(game, "截屏失败，请重试", Toast.LENGTH_SHORT).show());
-                return;
-            }
-            boolean saved = saveBitmap(game, bitmap);
+        try {
+            PixelCopy.request(surfaceView, bitmap, copyResult -> {
+                try {
+                    if (copyResult != PixelCopy.SUCCESS) {
+                        mainHandler.post(() -> Toast.makeText(game, "截屏失败，请重试", Toast.LENGTH_SHORT).show());
+                        return;
+                    }
+                    String savedLocation = saveBitmap(game, bitmap);
+                    mainHandler.post(() -> Toast.makeText(
+                            game,
+                            savedLocation != null ? "截图已保存到 " + savedLocation : "保存截图失败",
+                            Toast.LENGTH_SHORT
+                    ).show());
+                } finally {
+                    bitmap.recycle();
+                    thread.quitSafely();
+                }
+            }, bgHandler);
+        } catch (RuntimeException e) {
             bitmap.recycle();
             thread.quitSafely();
-            mainHandler.post(() -> Toast.makeText(
-                    game,
-                    saved ? "截图已保存到相册 Pictures/SM Remote" : "保存截图失败",
-                    Toast.LENGTH_SHORT
-            ).show());
-        }, bgHandler);
+            Toast.makeText(game, "画面尚未就绪，暂时无法截图", Toast.LENGTH_SHORT).show();
+        }
     }
 
-    private static boolean saveBitmap(Game game, Bitmap bitmap) {
+    private static String saveBitmap(Game game, Bitmap bitmap) {
         String filename = "SM-Remote-" + new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(new Date()) + ".png";
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContentResolver resolver = game.getContentResolver();
@@ -69,37 +76,49 @@ final class NnScreenshot {
             values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
             values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/SM Remote");
             values.put(MediaStore.Images.Media.IS_PENDING, 1);
-            Uri uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
-            if (uri == null) {
-                return false;
-            }
-            try (OutputStream out = resolver.openOutputStream(uri)) {
-                if (out == null || !bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                    resolver.delete(uri, null, null);
-                    return false;
+            Uri uri = null;
+            try {
+                uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) {
+                    return null;
                 }
-            } catch (IOException e) {
-                resolver.delete(uri, null, null);
-                return false;
+                try (OutputStream out = resolver.openOutputStream(uri)) {
+                    if (out == null || !bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                        resolver.delete(uri, null, null);
+                        return null;
+                    }
+                }
+                values.clear();
+                values.put(MediaStore.Images.Media.IS_PENDING, 0);
+                resolver.update(uri, values, null, null);
+                return "相册 Pictures/SM Remote";
+            } catch (IOException | RuntimeException e) {
+                if (uri != null) {
+                    try {
+                        resolver.delete(uri, null, null);
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+                return null;
             }
-            values.clear();
-            values.put(MediaStore.Images.Media.IS_PENDING, 0);
-            resolver.update(uri, values, null, null);
-            return true;
         }
-        File base = game.getExternalFilesDir(Environment.DIRECTORY_PICTURES);
-        if (base == null) {
-            return false;
-        }
-        File dir = new File(base, "SM Remote");
-        if (!dir.exists() && !dir.mkdirs()) {
-            return false;
-        }
-        File outFile = new File(dir, filename);
-        try (FileOutputStream out = new FileOutputStream(outFile)) {
-            return bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
-        } catch (IOException e) {
-            return false;
+        try {
+            File base = game.getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+            if (base == null) {
+                return null;
+            }
+            File dir = new File(base, "SM Remote");
+            if (!dir.exists() && !dir.mkdirs()) {
+                return null;
+            }
+            File outFile = new File(dir, filename);
+            try (FileOutputStream out = new FileOutputStream(outFile)) {
+                return bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                        ? "应用图片目录 Pictures/SM Remote"
+                        : null;
+            }
+        } catch (IOException | RuntimeException e) {
+            return null;
         }
     }
 }

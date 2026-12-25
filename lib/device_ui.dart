@@ -10,6 +10,7 @@ import 'device_dialogs.dart';
 import 'device_seascape.dart';
 import 'device_widgets.dart';
 import 'stream_settings.dart';
+import 'update_ui.dart';
 import 'wol.dart';
 
 class DeviceHome extends StatefulWidget {
@@ -28,7 +29,7 @@ class DeviceHome extends StatefulWidget {
 
   final List<Device> devices;
   final Future<void> Function(Device) onAdd;
-  final Future<void> Function(Device updated, {String? previousKey})? onUpdate;
+  final Future<Device?> Function(String key, DeviceChange change)? onUpdate;
   final Future<void> Function(Device) onRemove;
   // The future covers the entire session, including toolbar reconnects.
   final Future<void> Function(
@@ -41,7 +42,7 @@ class DeviceHome extends StatefulWidget {
   final VoidCallback? onHost;
   final Listenable? hostStatus;
   final bool Function()? hostEnabled;
-  final VoidCallback? onSettings;
+  final FutureOr<void> Function()? onSettings;
 
   @override
   State<DeviceHome> createState() => _DeviceHomeState();
@@ -147,9 +148,7 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
         details = probe;
         result = DeviceHealth.online;
       } else {
-        // Honor subclasses that override isReachable() (e.g. widget tests).
-        final fallback = await device.isReachable();
-        result = fallback ? DeviceHealth.online : DeviceHealth.offline;
+        result = DeviceHealth.offline;
       }
     } on Exception {
       result = DeviceHealth.unknown;
@@ -164,40 +163,34 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
       }
       _pending.remove(key);
     });
-    if (details != null && widget.onUpdate != null) {
-      final current = widget.devices
-          .where((d) => d.targetKey == key)
-          .firstOrNull;
-      if (current != null) _maybeEnrichDevice(current, details);
+    if (details case final DeviceProbeResult probe) {
+      widget.onUpdate
+          ?.call(key, (current) => _enrichDevice(current, probe))
+          .ignore();
     }
   }
 
-  void _maybeEnrichDevice(Device device, DeviceProbeResult probe) {
+  static Device _enrichDevice(Device device, DeviceProbeResult probe) {
     final inferredOs = device.os == DeviceOs.unknown
         ? DeviceOs.infer(hostname: probe.hostname, gpuType: probe.gpuType)
         : device.os;
     final nextMac = device.macAddress ?? probe.macAddress;
     final nextHostname = probe.hostname ?? device.lastSeenHostname;
-    if (inferredOs != device.os ||
-        nextMac != device.macAddress ||
-        nextHostname != device.lastSeenHostname) {
-      unawaited(
-        widget
-            .onUpdate!(
-              device.copyWith(
-                os: inferredOs,
-                macAddress: nextMac,
-                lastSeenHostname: nextHostname,
-              ),
-            )
-            .catchError((_) {}),
-      );
+    if (inferredOs == device.os &&
+        nextMac == device.macAddress &&
+        nextHostname == device.lastSeenHostname) {
+      return device;
     }
+    return device.copyWith(
+      os: inferredOs,
+      macAddress: nextMac,
+      lastSeenHostname: nextHostname,
+    );
   }
 
   Future<void> _runModalAction(
     _Action kind,
-    Future<void> Function() task, {
+    FutureOr<void> Function() task, {
     String? errorPrefix,
   }) async {
     if (_action != null) return;
@@ -251,22 +244,24 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
     }
   });
 
-  Future<void> _rename(Device device) => _runModalAction(_Action.edit, () async {
-    final name = await showDialog<String>(
-      context: context,
-      builder: (_) => RenameDeviceDialog(device: device),
-    );
-    if (!mounted || name == null || name == device.name) return;
-    final current = widget.devices
-        .where((d) => d.targetKey == device.targetKey)
-        .firstOrNull;
-    if (current != null) await widget.onUpdate!(current.copyWith(name: name));
-  }, errorPrefix: '改名失败：');
+  Future<void> _rename(Device device) =>
+      _runModalAction(_Action.edit, () async {
+        final name = await showDialog<String>(
+          context: context,
+          builder: (_) => RenameDeviceDialog(device: device),
+        );
+        if (!mounted || name == null) return;
+        if (device.hasCustomName && name == device.name) return;
+        await widget.onUpdate!(
+          device.targetKey,
+          (current) => current.copyWith(name: name),
+        );
+      }, errorPrefix: '改名失败：');
 
   Future<void> _edit(Device device) {
     if (widget.onUpdate == null) return Future.value();
     return _runModalAction(_Action.edit, () async {
-      final edited = await showDialog<Device>(
+      final edit = await showDialog<DeviceChange>(
         context: context,
         builder: (_) => EditDeviceDialog(
           device: device,
@@ -275,18 +270,10 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
           ),
         ),
       );
-      if (edited == null || !mounted) return;
-      final oldKey = device.targetKey;
-      final newKey = edited.targetKey;
-      await widget.onUpdate!(edited, previousKey: oldKey);
-      if (mounted && oldKey != newKey) {
-        setState(() {
-          if (_selected == oldKey) _selected = newKey;
-          _health.remove(oldKey);
-          _probes.remove(oldKey);
-          _pending.remove(oldKey);
-        });
-        unawaited(_probe(edited));
+      if (edit == null || !mounted) return;
+      final edited = await widget.onUpdate!(device.targetKey, edit);
+      if (mounted && edited != null && edited.targetKey != device.targetKey) {
+        setState(() => _selected = edited.targetKey);
       }
     }, errorPrefix: '保存失败：');
   }
@@ -307,12 +294,15 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
               onResetToGlobal: widget.onUpdate == null
                   ? null
                   : () => widget.onUpdate!(
-                      device.copyWith(clearStreamOverride: true),
+                      device.targetKey,
+                      (current) => current.copyWith(clearStreamOverride: true),
                     ),
               onSaveOverride: widget.onUpdate == null
                   ? null
-                  : (next) =>
-                        widget.onUpdate!(device.copyWith(streamOverride: next)),
+                  : (next) => widget.onUpdate!(
+                      device.targetKey,
+                      (current) => current.copyWith(streamOverride: next),
+                    ),
             ),
           );
         } on Exception {
@@ -329,7 +319,8 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
       );
       if (app != null && mounted) {
         await widget.onUpdate!(
-          device.copyWith(quickApps: [...device.quickApps, app]),
+          device.targetKey,
+          (current) => current.copyWith(quickApps: [...current.quickApps, app]),
         );
       }
     }, errorPrefix: '添加快速启动失败：');
@@ -340,8 +331,9 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
     return _runModalAction(
       _Action.apps,
       () => widget.onUpdate!(
-        device.copyWith(
-          quickApps: device.quickApps
+        device.targetKey,
+        (current) => current.copyWith(
+          quickApps: current.quickApps
               .where((item) => item.name != app.name)
               .toList(),
         ),
@@ -372,6 +364,7 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
         context: context,
         builder: (dialog) => AlertDialog(
           title: const Text('移除设备？'),
+          scrollable: true,
           content: Text('将“${device.name}”从本机的设备列表中移除。之后可以通过地址重新添加。'),
           actions: [
             TextButton(
@@ -415,20 +408,13 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
       });
       if (!streaming || connected) return;
       connected = true;
-      final latest = widget.devices
-          .where((d) => d.targetKey == device.targetKey)
-          .firstOrNull;
-      if (latest != null && widget.onUpdate != null) {
-        unawaited(
-          widget
-              .onUpdate!(
-                latest.copyWith(
-                  lastConnectedAt: DateTime.now().millisecondsSinceEpoch,
-                ),
-              )
-              .catchError((_) {}),
-        );
-      }
+      final connectedAt = DateTime.now().millisecondsSinceEpoch;
+      widget.onUpdate
+          ?.call(
+            device.targetKey,
+            (current) => current.copyWith(lastConnectedAt: connectedAt),
+          )
+          .ignore();
     }
 
     try {
@@ -473,109 +459,154 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
     ),
     child: Scaffold(
       backgroundColor: AppColors.background,
-      body: LayoutBuilder(
-        builder: (context, box) {
-          final wide = box.maxWidth >= 820;
-          final selected = widget.devices
-              .where((d) => d.targetKey == _selected)
-              .firstOrNull;
-          final shown = selected ?? (wide ? widget.devices.firstOrNull : null);
-          final detailOnly = !wide && selected != null;
-          return PopScope<Object?>(
-            canPop: _action == null && !detailOnly,
-            onPopInvokedWithResult: (didPop, _) {
-              if (!didPop && detailOnly) _back();
-            },
-            child: SafeArea(
-              bottom: detailOnly,
-              child: Align(
-                alignment: Alignment.topCenter,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1350),
-                  child: wide && shown != null
-                      ? Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            SizedBox(
-                              width: (box.maxWidth * .35)
-                                  .clamp(310.0, 430.0)
-                                  .toDouble(),
-                              child: _library(shown.targetKey),
-                            ),
-                            const VerticalDivider(
-                              width: 1,
-                              color: AppColors.line,
-                            ),
-                            Expanded(
-                              child: SafeArea(
-                                top: false,
-                                child: _detail(shown, true),
-                              ),
-                            ),
-                          ],
-                        )
-                      : selected != null
-                      ? ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 620),
-                          child: _detail(selected, false),
-                        )
-                      : _library(null),
-                ),
+      body: SafeArea(
+        bottom: false,
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final wide =
+                box.maxWidth >= 820 &&
+                box.maxWidth >= MediaQuery.textScalerOf(context).scale(14) * 45;
+            final selected = widget.devices
+                .where((d) => d.targetKey == _selected)
+                .firstOrNull;
+            final shown =
+                selected ?? (wide ? widget.devices.firstOrNull : null);
+            final detailOnly = !wide && selected != null;
+            return PopScope<Object?>(
+              canPop: _action == null && !detailOnly,
+              onPopInvokedWithResult: (didPop, _) {
+                if (!didPop && detailOnly) _back();
+              },
+              child: Column(
+                children: [
+                  if (wide) _navigation(horizontal: true),
+                  Expanded(
+                    child: SafeArea(
+                      top: false,
+                      bottom: wide || detailOnly,
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: wide ? 1320 : 640,
+                          ),
+                          child: widget.devices.isEmpty
+                              ? _Welcome(
+                                  onAdd: _action == null ? _add : null,
+                                  wide: wide,
+                                )
+                              : wide
+                              ? Row(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    SizedBox(
+                                      width: (box.maxWidth * .34).clamp(
+                                        328.0,
+                                        416.0,
+                                      ),
+                                      child: _list(shown!.targetKey),
+                                    ),
+                                    const VerticalDivider(
+                                      width: 1,
+                                      color: AppColors.line,
+                                    ),
+                                    Expanded(child: _detail(shown, true)),
+                                  ],
+                                )
+                              : selected != null
+                              ? _detail(selected, false)
+                              : _list(null),
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (!wide && !detailOnly) _navigation(horizontal: false),
+                ],
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     ),
   );
 
-  Widget _library(String? highlighted) => Column(
-    children: [
-      Expanded(child: _list(highlighted)),
-      Material(
-        color: AppColors.surface,
-        shape: const Border(top: BorderSide(color: AppColors.line)),
-        child: SafeArea(
-          top: false,
-          child: Row(
-            children: [
-              const Expanded(
-                child: IconCell(
-                  icon: Icons.devices_rounded,
-                  label: '我的设备',
-                  selected: true,
-                ),
-              ),
-              if (widget.onHost != null) Expanded(child: _hostDestination()),
-              if (widget.onSettings != null)
-                Expanded(
-                  child: IconCell(
-                    icon: Icons.tune_rounded,
-                    label: '串流设置',
-                    onTap: _action == null ? widget.onSettings : null,
+  Widget _navigation({required bool horizontal}) {
+    Widget item(Widget child) => horizontal ? child : Expanded(child: child);
+    return Material(
+      color: AppColors.surface,
+      shape: Border(
+        bottom: horizontal
+            ? const BorderSide(color: AppColors.line)
+            : BorderSide.none,
+        top: horizontal
+            ? BorderSide.none
+            : const BorderSide(color: AppColors.line),
+      ),
+      child: SafeArea(
+        top: false,
+        bottom: !horizontal,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: horizontal ? 1320 : 640),
+            child: Padding(
+              padding: horizontal
+                  ? const EdgeInsets.symmetric(horizontal: 24, vertical: 12)
+                  : EdgeInsets.zero,
+              child: Row(
+                children: [
+                  if (horizontal) ...[
+                    const AppBrand(),
+                    const SizedBox(width: 36),
+                  ],
+                  item(
+                    IconCell(
+                      icon: Icons.devices_rounded,
+                      label: '我的设备',
+                      horizontal: horizontal,
+                      selected: true,
+                    ),
                   ),
-                ),
-              Expanded(
-                child: IconCell(
-                  icon: Icons.help_outline_rounded,
-                  label: '使用帮助',
-                  onTap: _action == null ? _showHelp : null,
-                ),
+                  if (widget.onHost != null) item(_hostDestination(horizontal)),
+                  if (horizontal) const Spacer(),
+                  if (widget.onSettings case final openSettings?)
+                    item(
+                      IconCell(
+                        icon: Icons.tune_rounded,
+                        label: horizontal ? '默认串流设置' : '串流设置',
+                        horizontal: horizontal,
+                        onTap: _action == null
+                            ? () => _runModalAction(
+                                _Action.settings,
+                                openSettings,
+                              )
+                            : null,
+                      ),
+                    ),
+                  item(
+                    IconCell(
+                      icon: Icons.help_outline_rounded,
+                      label: '使用帮助',
+                      horizontal: horizontal,
+                      onTap: _action == null ? _showHelp : null,
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),
-    ],
-  );
+    );
+  }
 
-  Widget _hostDestination() {
+  Widget _hostDestination(bool horizontal) {
     Widget destination() {
       final active = widget.hostEnabled?.call() ?? false;
       return IconCell(
         icon: active ? Icons.screen_share_rounded : Icons.computer_outlined,
         label: active ? '被控运行中' : '本机被控',
-        badgeColor: active ? const Color(0xff34c77b) : null,
+        horizontal: horizontal,
+        badgeColor: active ? AppColors.onlineDot : null,
         onTap: _action == null ? widget.onHost : null,
       );
     }
@@ -594,32 +625,34 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
     builder: (dialog) => AlertDialog(
       title: const Text('使用帮助'),
       scrollable: true,
-      content: const Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            '1. 开启被控：在电脑端打开 SM 远程的「本机被控」→「开启被控」，或运行 Sunshine。',
-            style: TextStyle(height: 1.5),
-          ),
-          SizedBox(height: 8),
-          Text(
-            '2. 自动发现或添加：点击右上角「添加设备」自动扫描同一局域网电脑，或手动输入 IP / 主机名。',
-            style: TextStyle(height: 1.5),
-          ),
-          SizedBox(height: 8),
-          Text(
-            '3. 首次配对：首次连接时在被控电脑的「本机被控」输入屏幕显示的四位配对码即可完成授权。',
-            style: TextStyle(height: 1.5),
-          ),
-          SizedBox(height: 8),
-          Text(
-            '4. 桌面端串流快捷键：Ctrl+Alt+Shift+X 全屏，P 截屏保存，Q 断开连接，F1~F12 切换主机显示器。',
-            style: TextStyle(height: 1.5),
-          ),
-        ],
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const _ConnectionSteps(),
+            const Divider(height: 32),
+            if (widget.onHost == null) ...[
+              const Text('触屏操作', style: AppStyles.sectionHeading),
+              const SizedBox(height: 8),
+              const Text('双指捏合缩放画面，三指轻点开关键盘。触控板模式下，单指滑动移动指针，双指轻点相当于右键。'),
+            ] else ...[
+              const Text('桌面端快捷键', style: AppStyles.sectionHeading),
+              const SizedBox(height: 8),
+              const Text('按住 Ctrl + Alt + Shift，再按以下按键：'),
+              const SizedBox(height: 6),
+              const Text('X  切换全屏　　P  截屏保存\nQ  断开连接　　F1 – F12  切换显示器'),
+            ],
+          ],
+        ),
       ),
       actions: [
+        TextButton.icon(
+          onPressed: () => showUpdateDialog(dialog),
+          icon: const Icon(Icons.system_update_alt_rounded),
+          label: const Text('检查更新'),
+        ),
         TextButton(
           onPressed: () => Navigator.pop(dialog),
           child: const Text('关闭'),
@@ -701,136 +734,359 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
         }
       }
     }
-    return Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 620),
-        child: RefreshIndicator(
-          onRefresh: _refresh,
-          child: ListView(
-            key: const PageStorageKey<String>('device-library'),
-            primary: false,
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(16, 18, 16, 24),
+    final wide = highlighted != null;
+    final inset = wide ? 22.0 : 16.0;
+    return Column(
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(inset, wide ? 20 : 14, inset, 4),
+          child: Row(
             children: [
-              Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      '可控设备',
-                      style: AppStyles.pageHeading,
-                      maxLines: 2,
+              Expanded(
+                child: wide
+                    ? const Text(
+                        '可控设备',
+                        style: AppStyles.pageHeading,
+                        maxLines: 2,
+                      )
+                    : Align(
+                        alignment: Alignment.centerLeft,
+                        child: LayoutBuilder(
+                          builder: (context, box) => AppBrand(
+                            compact:
+                                box.maxWidth <
+                                42 + MediaQuery.textScalerOf(context).scale(76),
+                          ),
+                        ),
+                      ),
+              ),
+              IconButton(
+                tooltip: '刷新设备状态',
+                onPressed: _action == null && _pending.isEmpty
+                    ? _refresh
+                    : null,
+                icon: const Icon(Icons.refresh_rounded, size: 21),
+              ),
+              const SizedBox(width: 6),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  minimumSize: const Size(40, 40),
+                ),
+                onPressed: _action == null ? _add : null,
+                icon: const Icon(Icons.add_rounded, size: 19),
+                label: const Text('添加设备'),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: _refresh,
+            child: ListView(
+              key: const PageStorageKey<String>('device-library'),
+              primary: false,
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: EdgeInsets.fromLTRB(inset, 0, inset, 24),
+              children: sections,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _deviceMenu(Device device) => PopupMenuButton<_DetailCommand>(
+    enabled: _action == null,
+    tooltip: '设备操作',
+    onSelected: (cmd) {
+      switch (cmd) {
+        case _DetailCommand.edit:
+          _edit(device);
+        case _DetailCommand.wake:
+          _wake(device);
+        case _DetailCommand.refresh:
+          unawaited(_probe(device));
+        case _DetailCommand.remove:
+          _remove(device);
+      }
+    },
+    itemBuilder: (_) => [
+      if (widget.onUpdate != null)
+        const PopupMenuItem(value: _DetailCommand.edit, child: Text('编辑设备信息')),
+      const PopupMenuItem(value: _DetailCommand.refresh, child: Text('重新检测状态')),
+      const PopupMenuItem(value: _DetailCommand.wake, child: Text('网络唤醒（WoL）')),
+      const PopupMenuDivider(),
+      const PopupMenuItem(
+        value: _DetailCommand.remove,
+        child: Text('移除设备', style: TextStyle(color: AppColors.danger)),
+      ),
+    ],
+    icon: const CircleAvatar(
+      radius: 17,
+      backgroundColor: AppColors.badgeDark,
+      child: Icon(Icons.more_horiz_rounded, color: Colors.white, size: 21),
+    ),
+  );
+
+  Widget _connectionCard(
+    Device device,
+    DeviceHealth health,
+    DeviceProbeResult? probe,
+    bool wide,
+  ) {
+    final busy = _action != null;
+    final checking = _pending.containsKey(device.targetKey);
+    final online = health == DeviceHealth.online;
+    final wake = !online && device.macAddress != null;
+    return Material(
+      color: AppColors.surface,
+      shape: AppStyles.panel,
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          Stack(
+            children: [
+              Positioned.fill(
+                child: online || health == DeviceHealth.checking
+                    ? const DeviceSeascape()
+                    : DevicePlatformCover(os: device.os),
+              ),
+              const Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                      colors: [
+                        Color(0xf3102849),
+                        Color(0xcb15385a),
+                        Color(0x0715385a),
+                      ],
+                      stops: [0, .43, .88],
                     ),
                   ),
-                  if (devices.isNotEmpty)
-                    IconButton(
-                      tooltip: '刷新设备状态',
-                      onPressed: _action == null && _pending.isEmpty
-                          ? () => unawaited(_refresh())
-                          : null,
-                      icon: const Icon(
-                        Icons.refresh_rounded,
-                        color: AppColors.ink,
-                        size: 20,
+                ),
+              ),
+              Material(
+                type: MaterialType.transparency,
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    wide ? 26 : 16,
+                    wide ? 14 : 6,
+                    wide ? 16 : 8,
+                    wide ? 26 : 18,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          if (!wide)
+                            IconButton(
+                              tooltip: '返回设备列表',
+                              onPressed: busy ? null : _back,
+                              alignment: Alignment.centerLeft,
+                              padding: EdgeInsets.zero,
+                              icon: const Icon(
+                                Icons.arrow_back_rounded,
+                                color: Colors.white,
+                              ),
+                            ),
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: StatusChip(
+                                health,
+                                latencyMs: probe?.latencyMs,
+                              ),
+                            ),
+                          ),
+                          _deviceMenu(device),
+                        ],
                       ),
-                    ),
-                  const SizedBox(width: 4),
-                  Material(
-                    color: const Color(0xffe5eaf0),
-                    borderRadius: BorderRadius.circular(22),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(22),
-                      onTap: _action == null ? _add : null,
-                      child: const Padding(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
+                      SizedBox(height: wide ? 12 : 6),
+                      FractionallySizedBox(
+                        widthFactor: .79,
+                        alignment: Alignment.centerLeft,
                         child: Row(
-                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Tooltip(
+                                message: device.name,
+                                child: Text(
+                                  device.name,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: wide ? 28 : 23,
+                                    height: 1.25,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (widget.onUpdate != null)
+                              IconButton(
+                                tooltip: '修改被控端名称',
+                                onPressed: busy ? null : () => _rename(device),
+                                icon: const Icon(
+                                  Icons.edit_outlined,
+                                  size: 18,
+                                  color: Colors.white,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      FractionallySizedBox(
+                        widthFactor: .78,
+                        child: Row(
                           children: [
                             Icon(
-                              Icons.add_rounded,
-                              color: AppColors.ink,
-                              size: 17,
+                              deviceOsIcon(device.os),
+                              color: Colors.white,
+                              size: 16,
                             ),
-                            SizedBox(width: 4),
-                            Text(
-                              '添加设备',
-                              style: TextStyle(
-                                color: AppColors.ink,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
+                            const SizedBox(width: 7),
+                            Flexible(
+                              child: Text(
+                                '${device.os.label}  ·  ${device.displayAddress}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                ),
                               ),
                             ),
                           ],
                         ),
                       ),
-                    ),
-                  ),
-                ],
-              ),
-              if (devices.isEmpty) ...[
-                const SizedBox(height: 18),
-                Material(
-                  color: AppColors.surface,
-                  borderRadius: BorderRadius.circular(18),
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    children: [
-                      const AspectRatio(
-                        aspectRatio: 2.1,
-                        child: DeviceSeascape(),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
-                        child: Column(
-                          children: [
-                            const Text(
-                              '还没有可控设备',
-                              style: TextStyle(
-                                color: AppColors.ink,
-                                fontSize: 17,
+                      SizedBox(height: wide ? 26 : 20),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 6,
+                        children: [
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: Colors.white,
+                              foregroundColor: AppColors.accent,
+                              disabledForegroundColor: AppColors.ink,
+                              disabledBackgroundColor: Colors.white70,
+                              minimumSize: const Size(0, 46),
+                              padding: EdgeInsets.symmetric(
+                                horizontal: wide ? 22 : 14,
+                              ),
+                            ),
+                            onPressed: busy ? null : () => _connect(device),
+                            icon: switch (_action) {
+                              _Action.connect => const SizedBox.square(
+                                dimension: 17,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                              _Action.streaming => const Icon(
+                                Icons.check_circle_outline,
+                                size: 20,
+                              ),
+                              _ => const Icon(
+                                Icons.desktop_windows_outlined,
+                                size: 19,
+                              ),
+                            },
+                            label: Text(
+                              switch (_action) {
+                                _Action.connect => '正在连接…',
+                                _Action.streaming => '已连接',
+                                _ => '进入桌面',
+                              },
+                              style: const TextStyle(
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
-                            const SizedBox(height: 8),
-                            const Text(
-                              '在被控电脑上开启「本机被控」或 Sunshine，点击下方按钮自动发现局域网主机或手动输入地址。',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: AppColors.muted,
-                                fontSize: 13,
-                                height: 1.5,
+                          ),
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              disabledForegroundColor: Colors.white70,
+                              backgroundColor: AppColors.badgeDark,
+                              side: const BorderSide(color: Colors.white54),
+                              minimumSize: const Size(0, 46),
+                              padding: EdgeInsets.symmetric(
+                                horizontal: wide ? 18 : 12,
                               ),
                             ),
-                            const SizedBox(height: 18),
-                            FilledButton.icon(
-                              style: FilledButton.styleFrom(
-                                backgroundColor: AppColors.accent,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 20,
-                                  vertical: 12,
-                                ),
-                              ),
-                              onPressed: _action == null ? _add : null,
-                              icon: const Icon(Icons.radar_rounded, size: 18),
-                              label: const Text('扫描并添加设备'),
+                            onPressed: busy
+                                ? null
+                                : () => _connect(device, viewOnly: true),
+                            icon: const Icon(
+                              Icons.visibility_outlined,
+                              size: 19,
                             ),
-                          ],
-                        ),
+                            label: const Text('观看模式'),
+                          ),
+                        ],
                       ),
                     ],
                   ),
                 ),
-              ] else
-                ...sections,
+              ),
             ],
           ),
-        ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: IconCell(
+                    icon: Icons.tune_rounded,
+                    label: wide ? '设备串流设置' : '串流设置',
+                    horizontal: wide,
+                    onTap: busy
+                        ? null
+                        : () => _openDeviceStreamSettings(device),
+                  ),
+                ),
+                const StripDivider(),
+                Expanded(
+                  child: IconCell(
+                    icon: wake
+                        ? Icons.power_settings_new_rounded
+                        : Icons.refresh_rounded,
+                    label: wake
+                        ? '网络唤醒'
+                        : checking
+                        ? '检测中…'
+                        : '检测状态',
+                    horizontal: wide,
+                    onTap: busy
+                        ? null
+                        : wake
+                        ? () => _wake(device)
+                        : checking
+                        ? null
+                        : () => _probe(device),
+                  ),
+                ),
+                if (widget.onUpdate != null) ...[
+                  const StripDivider(),
+                  Expanded(
+                    child: IconCell(
+                      icon: Icons.edit_outlined,
+                      label: '编辑设备',
+                      horizontal: wide,
+                      onTap: busy ? null : () => _edit(device),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -838,219 +1094,19 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
   Widget _detail(Device device, bool wide) {
     final health = _health[device.targetKey] ?? DeviceHealth.checking;
     final probe = _probes[device.targetKey];
-    final connecting = _action == _Action.connect;
     final streaming = _action == _Action.streaming;
     final busy = _action != null;
-    final isOnline = health == DeviceHealth.online;
     return ListView(
       primary: false,
       key: PageStorageKey<String>('detail-${device.targetKey}'),
-      padding: EdgeInsets.fromLTRB(wide ? 32 : 16, 18, wide ? 32 : 16, 32),
+      padding: EdgeInsets.fromLTRB(
+        wide ? 28 : 16,
+        wide ? 24 : 16,
+        wide ? 28 : 16,
+        32,
+      ),
       children: [
-        Row(
-          children: [
-            if (!wide)
-              IconButton(
-                tooltip: '返回设备列表',
-                onPressed: busy ? null : _back,
-                color: AppColors.ink,
-                iconSize: 20,
-                padding: EdgeInsets.zero,
-                alignment: Alignment.centerLeft,
-                icon: const Icon(Icons.arrow_back_ios_new_rounded),
-              ),
-            StatusChip(health, latencyMs: probe?.latencyMs),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Row(
-                children: [
-                  Flexible(
-                    child: Text(
-                      device.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppStyles.pageHeading,
-                    ),
-                  ),
-                  if (widget.onUpdate != null)
-                    IconButton(
-                      tooltip: '修改被控端名称',
-                      onPressed: busy ? null : () => _rename(device),
-                      icon: const Icon(Icons.edit_outlined, size: 18),
-                      color: AppColors.accent,
-                    ),
-                ],
-              ),
-            ),
-            PopupMenuButton<_DetailCommand>(
-              enabled: !busy,
-              tooltip: '设备操作',
-              onSelected: (cmd) {
-                switch (cmd) {
-                  case _DetailCommand.edit:
-                    _edit(device);
-                  case _DetailCommand.wake:
-                    _wake(device);
-                  case _DetailCommand.refresh:
-                    unawaited(_probe(device));
-                  case _DetailCommand.remove:
-                    _remove(device);
-                }
-              },
-              itemBuilder: (_) => [
-                if (widget.onUpdate != null)
-                  const PopupMenuItem(
-                    value: _DetailCommand.edit,
-                    child: Text('编辑设备信息'),
-                  ),
-                const PopupMenuItem(
-                  value: _DetailCommand.refresh,
-                  child: Text('重新检测状态'),
-                ),
-                const PopupMenuItem(
-                  value: _DetailCommand.wake,
-                  child: Text('网络唤醒（WoL）'),
-                ),
-                const PopupMenuDivider(),
-                const PopupMenuItem(
-                  value: _DetailCommand.remove,
-                  child: Text(
-                    '移除设备',
-                    style: TextStyle(color: Color(0xffc93b3b)),
-                  ),
-                ),
-              ],
-              icon: const Icon(Icons.more_vert_rounded, color: AppColors.ink),
-            ),
-          ],
-        ),
-        const SizedBox(height: 14),
-        Material(
-          color: AppColors.surface,
-          borderRadius: BorderRadius.circular(18),
-          elevation: 0.5,
-          shadowColor: const Color(0x14000000),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              Stack(
-                alignment: Alignment.bottomCenter,
-                children: [
-                  AspectRatio(
-                    aspectRatio: wide ? 2.3 : 1.72,
-                    child: isOnline || health == DeviceHealth.checking
-                        ? const DeviceSeascape()
-                        : DevicePlatformCover(os: device.os),
-                  ),
-                  const Positioned.fill(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [Colors.transparent, Color(0xd8101c23)],
-                          stops: [.52, 1],
-                        ),
-                      ),
-                    ),
-                  ),
-                  Material(
-                    color: Colors.transparent,
-                    child: TextButton(
-                      style: TextButton.styleFrom(
-                        minimumSize: const Size(double.infinity, 58),
-                        foregroundColor: Colors.white,
-                        disabledForegroundColor: Colors.white70,
-                        shape: const RoundedRectangleBorder(),
-                        textStyle: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      onPressed: busy ? null : () => _connect(device),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          if (connecting) ...[
-                            const MiniSpinner(),
-                            const SizedBox(width: 8),
-                          ],
-                          if (streaming) ...[
-                            const Icon(Icons.check_circle_outline, size: 20),
-                            const SizedBox(width: 8),
-                          ],
-                          Flexible(
-                            child: Text(switch (_action) {
-                              _Action.connect => '正在连接…',
-                              _Action.streaming => '已连接',
-                              _ => '进入桌面',
-                            }),
-                          ),
-                          if (!connecting && !streaming)
-                            const Icon(Icons.chevron_right_rounded, size: 20),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              Row(
-                children: [
-                  Expanded(
-                    child: IconCell(
-                      icon: Icons.ondemand_video_outlined,
-                      label: '观看模式',
-                      onTap: busy
-                          ? null
-                          : () => _connect(device, viewOnly: true),
-                    ),
-                  ),
-                  const StripDivider(),
-                  Expanded(
-                    child: IconCell(
-                      icon: Icons.tune_rounded,
-                      label: '串流设置',
-                      onTap: busy
-                          ? null
-                          : () => _openDeviceStreamSettings(device),
-                    ),
-                  ),
-                  const StripDivider(),
-                  if (!isOnline && device.macAddress != null)
-                    Expanded(
-                      child: IconCell(
-                        icon: Icons.power_settings_new_rounded,
-                        label: '网络唤醒',
-                        onTap: busy ? null : () => _wake(device),
-                      ),
-                    )
-                  else
-                    Expanded(
-                      child: IconCell(
-                        icon: Icons.refresh_rounded,
-                        label: _pending.containsKey(device.targetKey)
-                            ? '检测中…'
-                            : '检测状态',
-                        onTap: busy || _pending.containsKey(device.targetKey)
-                            ? null
-                            : () => unawaited(_probe(device)),
-                      ),
-                    ),
-                  if (widget.onUpdate != null) ...[
-                    const StripDivider(),
-                    Expanded(
-                      child: IconCell(
-                        icon: Icons.edit_outlined,
-                        label: '编辑设备',
-                        onTap: busy ? null : () => _edit(device),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ],
-          ),
-        ),
+        _connectionCard(device, health, probe, wide),
         if (_error != null)
           Padding(
             padding: const EdgeInsets.only(top: 12),
@@ -1069,129 +1125,78 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
               ),
             ),
           ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 20),
         Row(
           children: [
             const Expanded(
-              child: Text(
-                '快速启动',
-                style: TextStyle(
-                  color: AppColors.ink,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
+              child: Text('快速启动', style: AppStyles.sectionHeading),
             ),
             if (widget.onUpdate != null && device.quickApps.isNotEmpty)
               TextButton.icon(
                 onPressed: busy ? null : () => _addQuickApp(device),
-                icon: const Icon(Icons.add_rounded, size: 17),
+                icon: const Icon(Icons.add_rounded, size: 18),
                 label: const Text('添加应用'),
               ),
           ],
         ),
         const SizedBox(height: 10),
         if (device.quickApps.isEmpty)
-          DashedCard(
-            onTap: busy || widget.onUpdate == null
-                ? null
-                : () => _addQuickApp(device),
-            child: const Padding(
-              padding: EdgeInsets.symmetric(vertical: 34, horizontal: 16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  CircleAvatar(
-                    radius: 22,
-                    backgroundColor: Color(0xffe5e9ef),
-                    child: Icon(
-                      Icons.add_rounded,
-                      color: AppColors.muted,
-                      size: 24,
-                    ),
-                  ),
-                  SizedBox(height: 10),
-                  Text(
-                    '添加应用',
-                    style: TextStyle(
-                      color: AppColors.ink,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  SizedBox(height: 4),
-                  Text(
-                    '可一键启动远程主机上的指定应用（如终端、浏览器）',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: AppColors.muted, fontSize: 12),
-                  ),
-                ],
+          Material(
+            shape: AppStyles.panel,
+            color: AppColors.surface,
+            child: ListTile(
+              shape: AppStyles.panel,
+              onTap: busy || widget.onUpdate == null
+                  ? null
+                  : () => _addQuickApp(device),
+              leading: const CircleAvatar(
+                backgroundColor: AppColors.accentSoft,
+                child: Icon(Icons.add_rounded, color: AppColors.accent),
               ),
+              title: const Text(
+                '添加应用',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+              subtitle: const Text('一键打开远程电脑上的应用', style: AppStyles.caption),
+              trailing: const Icon(Icons.chevron_right_rounded, size: 20),
             ),
           )
         else
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              for (final app in device.quickApps)
-                QuickAppTile(
-                  app: app,
-                  onTap: busy
-                      ? null
-                      : () => _connect(device, appName: app.name),
-                  onDelete: busy || widget.onUpdate == null
-                      ? null
-                      : () => _removeQuickApp(device, app),
-                ),
-              if (widget.onUpdate != null)
-                SizedBox(
-                  width: 112,
-                  height: 92,
-                  child: DashedCard(
-                    onTap: busy ? null : () => _addQuickApp(device),
-                    child: const Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.add_rounded,
-                            color: AppColors.muted,
-                            size: 24,
-                          ),
-                          SizedBox(height: 4),
-                          Text(
-                            '添加应用',
-                            style: TextStyle(
-                              color: AppColors.muted,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ],
+          LayoutBuilder(
+            builder: (context, box) {
+              final tileWidth =
+                  104 + MediaQuery.textScalerOf(context).scale(68);
+              final columns = (box.maxWidth / tileWidth).floor().clamp(1, 4);
+              final width = (box.maxWidth - 10 * (columns - 1)) / columns;
+              return Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  for (final app in device.quickApps)
+                    SizedBox(
+                      width: width,
+                      child: QuickAppTile(
+                        app: app,
+                        onTap: busy
+                            ? null
+                            : () => _connect(device, appName: app.name),
+                        onDelete: busy || widget.onUpdate == null
+                            ? null
+                            : () => _removeQuickApp(device, app),
                       ),
                     ),
-                  ),
-                ),
-            ],
+                ],
+              );
+            },
           ),
         const SizedBox(height: 24),
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 4),
-          child: Text(
-            '设备信息',
-            style: TextStyle(
-              color: AppColors.ink,
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ),
+        const Text('设备信息', style: AppStyles.sectionHeading),
         const SizedBox(height: 10),
         Material(
           color: AppColors.surface,
-          borderRadius: AppRadii.card,
+          shape: AppStyles.panel,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             child: Column(
               children: [
                 InfoRow(
@@ -1257,6 +1262,170 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
                 height: 1.5,
                 fontSize: 13,
               ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _Welcome extends StatelessWidget {
+  const _Welcome({required this.onAdd, required this.wide});
+
+  final VoidCallback? onAdd;
+  final bool wide;
+
+  @override
+  Widget build(BuildContext context) {
+    final introduction = Padding(
+      padding: EdgeInsets.all(wide ? 36 : 22),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: wide
+            ? CrossAxisAlignment.start
+            : CrossAxisAlignment.center,
+        children: [
+          Text(
+            '连接第一台电脑',
+            style: AppStyles.pageHeading.copyWith(fontSize: wide ? 28 : 22),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '自动发现同一局域网内的电脑，也可以手动输入 IP 地址或主机名。',
+            textAlign: wide ? TextAlign.start : TextAlign.center,
+            style: AppStyles.caption.copyWith(fontSize: 14),
+          ),
+          const SizedBox(height: 22),
+          FilledButton.icon(
+            onPressed: onAdd,
+            style: FilledButton.styleFrom(minimumSize: const Size(140, 46)),
+            icon: const Icon(Icons.add_rounded, size: 20),
+            label: const Text('添加设备'),
+          ),
+        ],
+      ),
+    );
+    return SingleChildScrollView(
+      padding: EdgeInsets.all(wide ? 32 : 16),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 940),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!wide)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 20),
+                child: AppBrand(),
+              ),
+            Material(
+              color: AppColors.surface,
+              shape: AppStyles.panel,
+              clipBehavior: Clip.antiAlias,
+              child: wide
+                  ? Stack(
+                      children: [
+                        const Positioned.fill(
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: FractionallySizedBox(
+                              widthFactor: .64,
+                              child: DeviceSeascape(),
+                            ),
+                          ),
+                        ),
+                        const Positioned.fill(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                colors: [Colors.white, Color(0x00ffffff)],
+                                stops: [.37, .61],
+                              ),
+                            ),
+                          ),
+                        ),
+                        FractionallySizedBox(
+                          widthFactor: .49,
+                          child: introduction,
+                        ),
+                      ],
+                    )
+                  : Column(
+                      children: [
+                        const AspectRatio(
+                          aspectRatio: 2.35,
+                          child: DeviceSeascape(),
+                        ),
+                        introduction,
+                      ],
+                    ),
+            ),
+            const SizedBox(height: 28),
+            const Text('首次连接', style: AppStyles.sectionHeading),
+            const SizedBox(height: 14),
+            _ConnectionSteps(horizontal: wide),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ConnectionSteps extends StatelessWidget {
+  const _ConnectionSteps({this.horizontal = false});
+
+  final bool horizontal;
+
+  @override
+  Widget build(BuildContext context) {
+    const steps = [
+      ('开启被控', '在电脑上打开「本机被控」，点击「开启被控」，或运行 Sunshine。'),
+      ('选择电脑', '点击「添加设备」，选择扫描到的电脑或输入主机地址和端口。'),
+      ('确认配对', '点击「进入桌面」，在被控电脑的配对请求中输入四位配对码。'),
+    ];
+    return Flex(
+      direction: horizontal ? Axis.horizontal : Axis.vertical,
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: horizontal ? 28 : 18,
+      children: [
+        for (final (index, step) in steps.indexed)
+          Flexible(
+            flex: horizontal ? 1 : 0,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                CircleAvatar(
+                  radius: 15,
+                  backgroundColor: AppColors.accentSoft,
+                  foregroundColor: AppColors.accent,
+                  child: Text(
+                    '${index + 1}',
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        step.$1,
+                        style: const TextStyle(
+                          color: AppColors.ink,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      Text(step.$2, style: AppStyles.caption),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
       ],

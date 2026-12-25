@@ -125,7 +125,7 @@ jobs:
             qml6-module-qtquick qml6-module-qtqml-workerscript \
             libsdl2-dev libsdl2-ttf-dev libavcodec-dev libavutil-dev \
             libswscale-dev libopus-dev libssl-dev libva-dev libvdpau-dev \
-            libdrm-dev libegl-dev libgl-dev libwayland-dev libx11-dev libxi-dev
+            libdrm-dev libegl-dev libgl-dev libwayland-dev libx11-dev libxi-dev libxrandr-dev liblcms2-dev
 
       - uses: subosito/flutter-action@v2
         if: matrix.arch == 'x64'
@@ -220,9 +220,18 @@ jobs:
           if-no-files-found: error
 
   macos:
-    name: Build macOS (Universal Release)
-    runs-on: macos-latest
+    name: Build macOS (${{ matrix.arch }} Release)
+    runs-on: ${{ matrix.runner }}
     if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            apple_arch: x86_64
+            runner: macos-26-intel
+          - arch: arm64
+            apple_arch: arm64
+            runner: macos-26
     steps:
       - uses: actions/checkout@v4
 
@@ -242,25 +251,45 @@ jobs:
           cache: true
 
       - name: Stage Moonlight Qt runtime
-        run: python3 -u tools/desktop_stage.py
+        run: python3 -u tools/desktop_stage.py --arch ${{ matrix.arch }}
 
       - name: Stage Sunshine runtime
-        run: python3 -u tools/host_stage.py
+        run: python3 -u tools/host_stage.py --arch ${{ matrix.arch }}
 
       - run: flutter pub get
       - run: flutter build macos --release
+        env:
+          FLUTTER_XCODE_ARCHS: ${{ matrix.apple_arch }}
+          FLUTTER_XCODE_SM_MAC_ARCH: ${{ matrix.arch }}
 
-      - name: Package macOS app
+      - name: Verify macOS app and package DMG
         run: |
-          ditto -c -k --sequesterRsrc --keepParent \
-            build/macos/Build/Products/Release/sm_remote.app \
-            sm_remote-macos-universal.zip
+          app=build/macos/Build/Products/Release/sm_remote.app
+          for binary in MacOS/sm_remote Frameworks/App.framework/App \
+              Frameworks/FlutterMacOS.framework/FlutterMacOS \
+              Helpers/Moonlight.app/Contents/MacOS/Moonlight \
+              Helpers/Sunshine-${{ matrix.arch }}.app/Contents/MacOS/Sunshine \
+              Helpers/sm-host-supervisor Helpers/sm-privacy; do
+            actual=$(lipo -archs "$app/Contents/$binary" | xargs)
+            if [[ "$actual" != "${{ matrix.apple_arch }}" ]]; then
+              echo "::error::$binary: expected ${{ matrix.apple_arch }}, got $actual"
+              exit 1
+            fi
+          done
+          codesign --verify --deep --strict "$app"
 
-      - name: Upload macOS app
+          mkdir "$RUNNER_TEMP/dmg"
+          mv "$app" "$RUNNER_TEMP/dmg/"
+          ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
+          dmg=sm_remote-macos-${{ matrix.arch }}.dmg
+          hdiutil create -volname 'SM Remote' -srcfolder "$RUNNER_TEMP/dmg" -format UDZO "$dmg"
+          hdiutil verify "$dmg"
+
+      - name: Upload macOS DMG
         uses: actions/upload-artifact@v4
         with:
-          name: sm_remote-macos-universal
-          path: sm_remote-macos-universal.zip
+          name: sm_remote-macos-${{ matrix.arch }}
+          path: sm_remote-macos-${{ matrix.arch }}.dmg
           if-no-files-found: error
 
   release:

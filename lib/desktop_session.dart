@@ -17,23 +17,18 @@ File _helper() {
   return File.fromUri(root.resolve(relative));
 }
 
-class _Pairing {
-  Process? process;
-  String? stopped;
+enum _PairingStop { cancelled, timeout }
 
-  void stop(String reason) {
-    stopped ??= reason;
-    // EOF wakes the helper's parent watcher, including while inside SDL.
-    final child = process;
-    if (child != null) unawaited(child.stdin.close());
-  }
-}
-
-_Pairing? _pairing;
+Completer<_PairingStop>? _pairing;
 bool _busy = false;
 
+void _stopPairing(_PairingStop reason) {
+  final pairing = _pairing;
+  if (pairing != null && !pairing.isCompleted) pairing.complete(reason);
+}
+
 /// Cancels discovery or an outstanding PIN request. Has no effect once streaming.
-void cancelDesktopPairing() => _pairing?.stop('已取消配对');
+void cancelDesktopPairing() => _stopPairing(_PairingStop.cancelled);
 
 class DesktopStreamConfig {
   const DesktopStreamConfig({
@@ -174,14 +169,16 @@ Future<void> connectDesktop(
       : (address.contains(':') ? '[$address]:$port' : '$address:$port');
   final helper = _helper();
   _busy = true;
-  final pairing = _Pairing();
+  final pairing = Completer<_PairingStop>();
   _pairing = pairing;
   var pinShown = false;
   try {
-    if (!await helper.exists()) throw StateError('安装包缺少桌面串流组件，请重新安装');
+    final installed = await helper.exists();
+    if (pairing.isCompleted) return;
+    if (!installed) throw StateError('安装包缺少桌面串流组件，请重新安装');
     final deadline = Timer(
       const Duration(minutes: 2),
-      () => pairing.stop('配对超时，请重试'),
+      () => _stopPairing(_PairingStop.timeout),
     );
     try {
       await _run(
@@ -193,6 +190,12 @@ Future<void> connectDesktop(
           return showPin(pin);
         },
       );
+      if (pairing.isCompleted) {
+        if (await pairing.future == _PairingStop.timeout) {
+          throw StateError('配对超时，请重试');
+        }
+        return;
+      }
     } finally {
       deadline.cancel();
       _pairing = null;
@@ -229,7 +232,7 @@ Future<void> connectDesktop(
 Future<Map<String, dynamic>?> _run(
   File helper,
   List<String> arguments, {
-  _Pairing? pairing,
+  Completer<_PairingStop>? pairing,
   Future<void> Function(String)? onPin,
   void Function(bool)? onStreamingChanged,
 }) async {
@@ -239,10 +242,7 @@ Future<Map<String, dynamic>?> _run(
     workingDirectory: helper.parent.path,
     environment: {'SM_REMOTE_PARENT_PIPE': '1'},
   );
-  if (pairing != null) {
-    pairing.process = process;
-    if (pairing.stopped != null) pairing.stop(pairing.stopped!);
-  }
+  unawaited(process.stdin.done.then<void>((_) {}, onError: (Object _) {}));
   String? error;
   Map<String, dynamic>? reconnect;
   var ok = false;
@@ -260,7 +260,7 @@ Future<Map<String, dynamic>?> _run(
     // reading the helper while the dialog is open; only its errors interrupt us.
     final presentationFailure = Completer<void>();
     final stdoutDone = process.stdout
-        .transform(utf8.decoder)
+        .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
         .forEach((line) {
           if (line == 'OK') {
@@ -268,18 +268,32 @@ Future<Map<String, dynamic>?> _run(
           } else if (line == 'CONNECTED') {
             onStreamingChanged?.call(true);
           } else if (line.startsWith('ERROR ')) {
-            error ??= utf8.decode(base64.decode(line.substring(6)));
+            try {
+              error ??= utf8.decode(
+                base64.decode(line.substring(6)),
+                allowMalformed: true,
+              );
+            } on FormatException {
+              // Ignore stray non-protocol stderr/stdout lines from native libraries.
+            }
           } else if (line.startsWith('RECONNECT ')) {
-            final decoded = jsonDecode(
-              utf8.decode(base64.decode(line.substring(10))),
-            );
-            if (decoded is Map<String, dynamic>) {
-              reconnect = decoded;
-              onStreamingChanged?.call(false);
+            try {
+              final decoded = jsonDecode(
+                utf8.decode(
+                  base64.decode(line.substring(10)),
+                  allowMalformed: true,
+                ),
+              );
+              if (decoded is Map<String, dynamic>) {
+                reconnect = decoded;
+                onStreamingChanged?.call(false);
+              }
+            } on FormatException {
+              // Ignore stray non-protocol output.
             }
           } else if (line.startsWith('PIN ') &&
               onPin != null &&
-              pairing?.stopped == null) {
+              pairing?.isCompleted != true) {
             final pin = line.substring(4);
             if (!RegExp(r'^[0-9]{4}$').hasMatch(pin)) {
               throw const FormatException('配对码格式错误');
@@ -294,21 +308,32 @@ Future<Map<String, dynamic>?> _run(
             );
           }
         });
+    // Cancellation must reach the bounded shutdown below even if the helper
+    // hasn't started its stdin watcher or a pipe remains open after exit.
     await Future.any<void>([
-      Future.wait([stderrDone, stdoutDone], eagerError: true),
+      Future.wait([stderrDone, stdoutDone, process.exitCode], eagerError: true),
       presentationFailure.future,
+      if (pairing != null) pairing.future,
     ]);
+    if (pairing?.isCompleted == true) return null;
     final code = await process.exitCode;
-    final stopped = pairing?.stopped;
-    if (stopped != null) throw StateError(stopped);
     if (error != null) throw StateError(error!);
     if (!ok || code != 0) {
       throw StateError('桌面串流组件异常退出 ($code)\n${tail.trim()}');
     }
     return reconnect;
   } finally {
-    if (pairing != null) pairing.process = null;
-    await process.stdin.close();
-    await process.exitCode;
+    // EOF wakes the helper's parent watcher, including while inside SDL.
+    await process.stdin.close().then<void>((_) {}, onError: (Object _) {});
+    try {
+      await process.exitCode.timeout(const Duration(seconds: 6));
+    } on TimeoutException {
+      process.kill(ProcessSignal.sigterm);
+      try {
+        await process.exitCode.timeout(const Duration(seconds: 2));
+      } on TimeoutException {
+        if (!Platform.isWindows) process.kill(ProcessSignal.sigkill);
+      }
+    }
   }
 }

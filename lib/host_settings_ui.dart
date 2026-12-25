@@ -25,6 +25,13 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
   static const _ink = AppColors.ink;
   static const _muted = AppColors.muted;
   static const _accent = AppColors.accent;
+  static const _detail = TextStyle(color: _muted, fontSize: 13, height: 1.5);
+  static final _captureOptions = HostSettings.captureOptions;
+  static final _encoderOptions = HostSettings.encoderOptions;
+  static final _bitrateOptions = {
+    for (final value in HostSettings.bitrateLimits)
+      value: value == 0 ? '由控制端设置' : '${value ~/ 1000} Mbps',
+  };
 
   final _form = GlobalKey<FormState>();
   late final _name = TextEditingController(text: widget.initial.name);
@@ -41,6 +48,8 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
   late var _mouse = widget.initial.mouse;
   late var _controller = widget.initial.controller;
   late var _encryption = widget.initial.requireEncryption;
+  late var _privacy = widget.initial.privacyScreen;
+  late var _clipboard = widget.initial.clipboardSync;
   bool _saving = false;
   String? _error;
 
@@ -54,7 +63,7 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
   }
 
   Future<void> _save() async {
-    if (_saving || !_form.currentState!.validate()) return;
+    if (_saving || !validateAndReveal(_form.currentState!)) return;
     final settings = widget.initial.copyWith(
       name: _name.text.trim(),
       port: int.parse(_port.text.trim()),
@@ -70,6 +79,8 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
       mouse: _mouse,
       controller: _controller,
       requireEncryption: _encryption,
+      privacyScreen: _privacy,
+      clipboardSync: _clipboard,
     );
     setState(() {
       _saving = true;
@@ -96,267 +107,328 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
       _sink.clear();
       _capture = _encoder = '';
       _limit = 0;
+      _privacy = _clipboard = false;
       _hevc = _av1 = _audio = _keyboard = _mouse = _controller = _encryption =
           true;
     });
   }
 
   @override
-  Widget build(BuildContext context) {
-    final captureOptions = HostSettings.captureOptions;
-    return PopScope<bool>(
-      canPop: !_saving,
-      child: Scaffold(
+  Widget build(BuildContext context) => PopScope<bool>(
+    canPop: !_saving,
+    child: Scaffold(
+      backgroundColor: _bg,
+      appBar: AppBar(
         backgroundColor: _bg,
-        appBar: AppBar(
-          backgroundColor: _bg,
-          surfaceTintColor: Colors.transparent,
-          foregroundColor: _ink,
-          title: const Text(
-            '被控设置',
-            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
-          ),
-        ),
-        body: Center(
+        foregroundColor: _ink,
+        surfaceTintColor: Colors.transparent,
+        title: const Text('被控设置', style: AppStyles.pageHeading),
+      ),
+      body: SafeArea(
+        top: false,
+        child: Align(
+          alignment: Alignment.topCenter,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 680),
+            constraints: const BoxConstraints(maxWidth: 1120),
             child: Form(
               key: _form,
               autovalidateMode: AutovalidateMode.onUserInteraction,
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 11,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xffeaf1ff),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.info_outline_rounded,
-                            size: 18,
-                            color: _accent,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              widget.running
-                                  ? '保存后不会中断当前会话。停止并重新开启被控后生效。'
-                                  : '保存后，下次开启被控时生效。',
-                              style: const TextStyle(color: _ink, fontSize: 13),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    _section('设备与画面', [
-                      _text(
-                        '被控端名称',
-                        _name,
-                        hint: HostSettings.defaultName,
-                        help: '控制端发现本机时显示的名称，留空使用默认名称。',
-                      ),
-                      if (captureOptions.length > 1)
-                        _choices(
-                          '捕获方式',
-                          _capture,
-                          captureOptions,
-                          (value) => setState(() => _capture = value),
-                          help: '不确定时使用自动选择。',
-                        ),
-                      _text(
-                        '首选显示器标识',
-                        _output,
-                        hint: Platform.isLinux ? '例如 DP-1，留空自动选择' : '留空自动选择',
-                        help: '填写 Sunshine 检测到的显示器标识，不是串流分辨率。',
-                      ),
-                      _choices(
-                        '视频编码器',
-                        _encoder,
-                        HostSettings.encoderOptions,
-                        (value) => setState(() => _encoder = value),
-                        help: '自动模式会按硬件和驱动选择。',
-                      ),
-                      _choices('最高视频码率', _limit, {
-                        for (final value in HostSettings.bitrateLimits)
-                          value: value == 0
-                              ? '由控制端设置'
-                              : '${value ~/ 1000} Mbps',
-                      }, (value) => setState(() => _limit = value)),
-                      _toggle(
-                        '允许使用 HEVC（H.265）',
-                        _hevc,
-                        (value) => setState(() => _hevc = value),
-                      ),
-                      _toggle(
-                        '允许使用 AV1',
-                        _av1,
-                        (value) => setState(() => _av1 = value),
-                      ),
-                    ]),
-                    _section('声音与输入', [
-                      _toggle(
-                        '向控制端传输声音',
-                        _audio,
-                        (value) => setState(() => _audio = value),
-                      ),
-                      if (_audio)
-                        _text(
-                          '音频设备名称',
-                          _sink,
-                          hint: '留空使用系统默认设备',
-                          help: '只有需要指定音频设备时才填写。',
-                        ),
-                      _toggle(
-                        '允许远程键盘',
-                        _keyboard,
-                        (value) => setState(() => _keyboard = value),
-                      ),
-                      _toggle(
-                        '允许远程鼠标和触控',
-                        _mouse,
-                        (value) => setState(() => _mouse = value),
-                      ),
-                      _toggle(
-                        '允许远程手柄',
-                        _controller,
-                        (value) => setState(() => _controller = value),
-                      ),
-                    ]),
-                    _section('网络与端口', [
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 7),
-                        child: TextFormField(
-                          controller: _port,
-                          enabled: !_saving,
-                          keyboardType: TextInputType.number,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly,
-                          ],
-                          validator: HostSettings.validatePort,
-                          onChanged: (_) => setState(() {}),
-                          decoration: InputDecoration(
-                            labelText: '服务基础端口（默认 ${HostSettings.defaultPort}）',
-                            hintText: '${HostSettings.defaultPort}',
-                            suffixIcon: TextButton(
-                              onPressed: _saving
-                                  ? null
-                                  : () => setState(
-                                      () => _port.text =
-                                          '${HostSettings.defaultPort}',
-                                    ),
-                              child: const Text('恢复默认'),
-                            ),
-                          ),
-                        ),
-                      ),
-                      Builder(
-                        builder: (_) {
-                          final parsed = int.tryParse(_port.text.trim());
-                          final valid =
-                              parsed != null &&
-                              parsed >= HostSettings.minPort &&
-                              parsed <= HostSettings.maxPort;
-                          final p = valid ? parsed : HostSettings.defaultPort;
-                          return Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: Text(
-                              '实际占用端口：HTTPS ${p - 5} · HTTP $p · 管理 ${p + 1} · RTSP ${p + 21} · UDP ${p + 9}–${p + 11}'
-                              '${p == HostSettings.defaultPort ? '' : '\n修改后请在控制端添加设备时同步填写端口 $p'}',
-                              style: const TextStyle(
-                                color: _muted,
-                                fontSize: 12,
-                                height: 1.45,
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ]),
-                    _section('安全', [
-                      _toggle(
-                        '要求加密串流',
-                        _encryption,
-                        (value) => setState(() => _encryption = value),
-                        subtitle: '建议开启。关闭不会撤销已授权设备。',
-                      ),
-                    ]),
-                    if (_error != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 12),
-                        child: Text(
-                          _error!,
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
-                          ),
-                        ),
-                      ),
-                    const SizedBox(height: 18),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        TextButton(
-                          onPressed: _saving ? null : _reset,
-                          child: const Text('恢复默认值'),
-                        ),
-                        const SizedBox(width: 12),
-                        FilledButton(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: _accent,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                          ),
-                          onPressed: _saving ? null : _save,
-                          child: Text(_saving ? '保存中…' : '保存设置'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
+              child: LayoutBuilder(builder: _layout),
             ),
           ),
         ),
       ),
-    );
-  }
+    ),
+  );
 
-  Widget _section(String title, List<Widget> children) => Padding(
-    padding: const EdgeInsets.only(top: 20),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+  Widget _layout(BuildContext context, BoxConstraints constraints) {
+    final width = constraints.maxWidth;
+    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final wide = width >= 840 * scale;
+    final side = width < 600 ? 12.0 : 24.0;
+    final available = width - 2 * side;
+    final columnWidth = wide ? (available - 16) / 2 : available;
+    final pinActions = constraints.maxHeight >= 320 * scale;
+    final notice = Row(
+      spacing: 8,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+        const Icon(Icons.info_outline_rounded, size: 18, color: _accent),
+        Expanded(
           child: Text(
-            title,
-            style: const TextStyle(
-              color: _muted,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
-        Material(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: children,
-            ),
+            widget.running
+                ? '保存后不会中断当前会话。停止并重新开启被控后生效。'
+                : '保存后，下次开启被控时生效。',
+            style: _detail,
           ),
         ),
       ],
+    );
+    final actions = Wrap(
+      alignment: WrapAlignment.end,
+      spacing: 12,
+      runSpacing: 4,
+      children: [
+        TextButton(
+          onPressed: _saving ? null : _reset,
+          child: const Text('恢复默认值'),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: Text(_saving ? '保存中…' : '保存设置'),
+        ),
+      ],
+    );
+    final footer = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 8,
+      children: [
+        if (_error case final String error)
+          Text(error, style: const TextStyle(color: AppColors.dangerText)),
+        if (wide)
+          Row(spacing: 16, children: [Expanded(child: notice), actions])
+        else
+          actions,
+      ],
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(side, 12, side, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 16,
+              children: [
+                if (!wide) notice,
+                Wrap(
+                  spacing: 16,
+                  runSpacing: 16,
+                  children: [
+                    SizedBox(
+                      width: columnWidth,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        spacing: 16,
+                        children: [
+                          _network(compact: columnWidth < 380 * scale),
+                          _security(),
+                        ],
+                      ),
+                    ),
+                    SizedBox(
+                      width: columnWidth,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        spacing: 16,
+                        children: [_video(), _input()],
+                      ),
+                    ),
+                  ],
+                ),
+                if (!pinActions) footer,
+              ],
+            ),
+          ),
+        ),
+        if (pinActions)
+          Container(
+            padding: EdgeInsets.symmetric(horizontal: side, vertical: 12),
+            decoration: const BoxDecoration(
+              border: Border(top: BorderSide(color: AppColors.line)),
+            ),
+            child: footer,
+          ),
+      ],
+    );
+  }
+
+  Widget _network({required bool compact}) {
+    void restorePort() => _port.text = '${HostSettings.defaultPort}';
+
+    return _section('设备与网络', Icons.dns_outlined, [
+      _text(
+        '被控端名称',
+        _name,
+        hint: HostSettings.defaultName,
+        help: '控制端发现本机时显示的名称，留空使用默认名称。',
+      ),
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: TextFormField(
+          controller: _port,
+          enabled: !_saving,
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          validator: HostSettings.validatePort,
+          decoration: InputDecoration(
+            labelText: compact
+                ? '服务基础端口'
+                : '服务基础端口（默认 ${HostSettings.defaultPort}）',
+            hintText: '${HostSettings.defaultPort}',
+            errorMaxLines: 4,
+            suffixIcon: compact
+                ? IconButton(
+                    tooltip: '恢复默认端口 ${HostSettings.defaultPort}',
+                    onPressed: _saving ? null : restorePort,
+                    icon: const Icon(Icons.restore_rounded, size: 20),
+                  )
+                : TextButton(
+                    onPressed: _saving ? null : restorePort,
+                    child: const Text('恢复默认'),
+                  ),
+          ),
+        ),
+      ),
+      ValueListenableBuilder<TextEditingValue>(
+        valueListenable: _port,
+        builder: (_, value, _) => _ports(value.text),
+      ),
+    ]);
+  }
+
+  Widget _ports(String value) {
+    final port = int.tryParse(value.trim());
+    if (port == null ||
+        port < HostSettings.minPort ||
+        port > HostSettings.maxPort) {
+      return const SizedBox.shrink();
+    }
+    return DefaultTextStyle.merge(
+      style: _detail,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 6,
+        children: [
+          const Text('实际占用端口'),
+          Wrap(
+            spacing: 14,
+            runSpacing: 4,
+            children: [
+              Text('HTTPS ${port - 5}'),
+              Text('HTTP $port'),
+              Text('管理 ${port + 1}'),
+              Text('RTSP ${port + 21}'),
+              Text('UDP ${port + 9}–${port + 11}'),
+              if (_privacy || _clipboard) Text('会话工具 TCP ${port + 2}'),
+            ],
+          ),
+          if (port != HostSettings.defaultPort)
+            Text(
+              '修改后请在控制端添加设备时同步填写端口 $port',
+              style: const TextStyle(color: _accent),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _security() => _section('安全与隐私', Icons.shield_outlined, [
+    _toggle(
+      '要求加密串流',
+      _encryption,
+      (value) => setState(() => _encryption = value),
+      subtitle: '建议开启。关闭不会撤销已授权设备。',
+    ),
+    const Divider(height: 1, color: AppColors.line),
+    _toggle(
+      '允许隐私屏',
+      _privacy,
+      (value) => setState(() => _privacy = value),
+      subtitle: '允许已配对设备在串流时遮黑本机显示器，断开后恢复。不锁定输入，请先在本机确认显示效果。',
+    ),
+    const Divider(height: 1, color: AppColors.line),
+    _toggle(
+      '允许剪贴板同步',
+      _clipboard,
+      (value) => setState(() => _clipboard = value),
+      subtitle: '允许已配对设备在串流时双向同步新复制的文本，可能包含密码等敏感信息。',
+    ),
+  ]);
+
+  Widget _video() => _section('画面与编码', Icons.monitor_outlined, [
+    if (_captureOptions.length > 1)
+      _choices(
+        '捕获方式',
+        _capture,
+        _captureOptions,
+        (value) => setState(() => _capture = value),
+        help: _capture == 'kms'
+            ? 'DRM 直接捕获需要 CAP_SYS_ADMIN 权限。'
+            : '不确定时使用自动选择。',
+      ),
+    _text(
+      '首选显示器标识',
+      _output,
+      hint: Platform.isLinux ? '例如 DP-1，留空自动选择' : '留空自动选择',
+      help: '填写 Sunshine 检测到的显示器标识，不是串流分辨率。',
+    ),
+    _choices(
+      '视频编码器',
+      _encoder,
+      _encoderOptions,
+      (value) => setState(() => _encoder = value),
+      help: '自动模式会按硬件和驱动选择。',
+    ),
+    _choices(
+      '最高视频码率',
+      _limit,
+      _bitrateOptions,
+      (value) => setState(() => _limit = value),
+    ),
+    _toggle(
+      '允许使用 HEVC（H.265）',
+      _hevc,
+      (value) => setState(() => _hevc = value),
+    ),
+    _toggle('允许使用 AV1', _av1, (value) => setState(() => _av1 = value)),
+  ]);
+
+  Widget _input() => _section('声音与输入', Icons.volume_up_outlined, [
+    _toggle(
+      '向控制端传输声音',
+      _audio,
+      (value) => setState(() => _audio = value),
+    ),
+    if (_audio)
+      _text(
+        '音频设备名称',
+        _sink,
+        hint: '留空使用系统默认设备',
+        help: '只有需要指定音频设备时才填写。',
+      ),
+    const Divider(height: 1, color: AppColors.line),
+    _toggle('允许远程键盘', _keyboard, (value) => setState(() => _keyboard = value)),
+    _toggle('允许远程鼠标和触控', _mouse, (value) => setState(() => _mouse = value)),
+    _toggle(
+      '允许远程手柄',
+      _controller,
+      (value) => setState(() => _controller = value),
+    ),
+  ]);
+
+  Widget _section(String title, IconData icon, List<Widget> fields) => Material(
+    color: AppColors.surface,
+    shape: const RoundedRectangleBorder(
+      borderRadius: AppRadii.card,
+      side: BorderSide(color: AppColors.line),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            spacing: 8,
+            children: [
+              Icon(icon, size: 20, color: _accent),
+              Expanded(child: Text(title, style: AppStyles.sectionHeading)),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ...fields,
+        ],
+      ),
     ),
   );
 
@@ -366,7 +438,7 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
     String? hint,
     String? help,
   }) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 7),
+    padding: const EdgeInsets.symmetric(vertical: 8),
     child: TextFormField(
       controller: controller,
       enabled: !_saving,
@@ -375,7 +447,8 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
         labelText: label,
         hintText: hint,
         helperText: help,
-        helperMaxLines: 2,
+        helperMaxLines: 5,
+        errorMaxLines: 4,
       ),
     ),
   );
@@ -387,12 +460,21 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
     ValueChanged<T> update, {
     String? help,
   }) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 7),
+    padding: const EdgeInsets.symmetric(vertical: 8),
     child: DropdownButtonFormField<T>(
       key: ValueKey((label, current)),
       initialValue: current,
       isExpanded: true,
-      decoration: InputDecoration(labelText: label, helperText: help),
+      borderRadius: AppRadii.card,
+      decoration: InputDecoration(
+        labelText: label,
+        helperText: help,
+        helperMaxLines: 4,
+      ),
+      selectedItemBuilder: (_) => [
+        for (final name in options.values)
+          Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+      ],
       items: [
         for (final pair in options.entries)
           DropdownMenuItem<T>(value: pair.key, child: Text(pair.value)),
@@ -412,10 +494,8 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
     String? subtitle,
   }) => SwitchListTile(
     contentPadding: EdgeInsets.zero,
-    title: Text(title, style: const TextStyle(color: _ink, fontSize: 14)),
-    subtitle: subtitle == null
-        ? null
-        : Text(subtitle, style: const TextStyle(color: _muted, fontSize: 12)),
+    title: Text(title, style: const TextStyle(color: _ink, fontSize: 15)),
+    subtitle: subtitle == null ? null : Text(subtitle, style: _detail),
     value: enabled,
     onChanged: _saving ? null : change,
   );

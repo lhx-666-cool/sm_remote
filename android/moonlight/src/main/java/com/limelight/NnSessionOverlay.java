@@ -55,6 +55,7 @@ final class NnSessionOverlay {
     private final TextView launcher;
     private final TextView hudView;
     private final NnMouseControls mouseControls;
+    private final NnSessionTool privacy, clipboardSync;
     private final FrameLayout drawer;
     private final NnKeyboard keyboard;
     private final View scrim;
@@ -87,6 +88,8 @@ final class NnSessionOverlay {
         parent.setMotionEventSplittingEnabled(true);
 
         root = new FrameLayout(game);
+        privacy = new NnSessionTool(game, root, NnSessionTool.PRIVACY, this::refreshSecurity);
+        clipboardSync = new NnSessionTool(game, root, NnSessionTool.CLIPBOARD, this::refreshSecurity);
         root.setMotionEventSplittingEnabled(true);
         root.setVisibility(View.GONE);
         parent.addView(root, new FrameLayout.LayoutParams(MATCH, MATCH));
@@ -150,7 +153,7 @@ final class NnSessionOverlay {
         root.requestApplyInsets();
         render();
         root.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-            if (right - left != oldRight - oldLeft) {
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
                 positionDock();
             }
         });
@@ -238,8 +241,16 @@ final class NnSessionOverlay {
         }
     }
 
+    void bringToFront() {
+        if (!disposed) {
+            root.bringToFront();
+        }
+    }
+
     void dispose() {
         disposed = true;
+        privacy.stop();
+        clipboardSync.stop();
         timerHandler.removeCallbacksAndMessages(null);
         mouseControls.releaseAll();
         keyboard.hide();
@@ -297,6 +308,11 @@ final class NnSessionOverlay {
         FrameLayout.LayoutParams handle = new FrameLayout.LayoutParams(dp(34), dp(58), Gravity.END | Gravity.CENTER_VERTICAL);
         handle.rightMargin = dp(dockRight);
         launcher.setLayoutParams(handle);
+        if (root.getHeight() > 0) {
+            int maxOffset = Math.max(0, root.getHeight() / 2 - dp(40));
+            handleTy = Math.max(-maxOffset, Math.min(maxOffset, handleTy));
+            launcher.setTranslationY(handleTy);
+        }
 
         renderMouseControls();
     }
@@ -324,6 +340,10 @@ final class NnSessionOverlay {
 
     private void render() {
         if (disposed) return;
+        if (game.isViewOnly()) {
+            privacy.stop();
+            clipboardSync.stop();
+        }
         boolean typing = keyboard.isShown();
         launcher.setVisibility(expanded || typing ? View.GONE : View.VISIBLE);
         dock.setVisibility(expanded && !typing ? View.VISIBLE : View.GONE);
@@ -338,7 +358,7 @@ final class NnSessionOverlay {
         dockButton("操作", "controls", this::actions);
         if (!viewing) dockButton("键盘", "keyboard", () -> finishAction(keyboard::show));
         if (!viewing) dockButton("显示桌面", "desktop", this::desktop);
-        if (!viewing) dockButton("所有窗口", "windows", () -> game.showAllWindows(false));
+        if (!viewing) dockButton("所有窗口", "windows", () -> finishAction(() -> game.showAllWindows(false)));
         dockButton("显示器", "displays", this::displays);
         dockButton("收起", "chevron", () -> setExpanded(false));
     }
@@ -436,9 +456,18 @@ final class NnSessionOverlay {
                     game.setTrackpad(choice == 1);
                     actions(true);
                 });
-        TextView hint = text("触控板：轻点左键，轻点后按住或长按拖动，双指轻点右键，双指滑动滚动。", SUBTLE, 11.5f);
+        String gestures = "双指捏合缩放本机画面，放大后双指拖动画面。";
+        if (!game.isViewOnly()) {
+            gestures += "\n双指轻点右键，原始大小时双指滑动滚动，放大后可用滚轮条。";
+            if (game.isTrackpad()) gestures += "\n触控板：轻点左键，轻点后按住或长按拖动。";
+        }
+        TextView hint = text(gestures, SUBTLE, 11.5f);
         hint.setPadding(dp(2), dp(6), dp(2), dp(4));
         touchCard.addView(hint);
+        if (game.getVideoZoom() > 1f) {
+            addButton(touchCard, "还原画面（当前 " + Math.round(game.getVideoZoom() * 100) + "%）",
+                    () -> finishAction(game::resetVideoZoom));
+        }
         toggleRow(touchCard, "显示鼠标按键", null, game::isMouseKeysEnabled, game::setMouseKeys);
         toggleRow(touchCard, "显示滚轮条", null, game::isScrollStripEnabled, game::setScrollStripEnabled);
         if (game.isTrackpad()) {
@@ -489,10 +518,16 @@ final class NnSessionOverlay {
         SeekBar slider = new SeekBar(game);
         int[] bitrates = {4000, 8000, 14000, 30000};
         int currentPreset = Arrays.binarySearch(bitrates, current.bitrate());
-        segments(presetBox, new String[]{"流畅\n4M", "高清\n8M", "超清\n14M", "原画\n30M"}, currentPreset, index -> {
+        int[] selectedPreset = {currentPreset >= 0 ? currentPreset : 1};
+        segments(presetBox, new String[]{"流畅\n4M", "高清\n8M", "超清\n14M", "原画\n30M"}, selectedPreset[0], index -> {
+            selectedPreset[0] = index;
             int kbps = bitrates[index];
             bitrateVal[0] = kbps;
+            syncingBitrate[0] = true;
             bitrateInput.setText(String.valueOf(kbps));
+            syncingBitrate[0] = false;
+            slider.setProgress(Math.max(0, Math.min(149, (kbps / 1000) - 1)));
+            customSummary.setText(String.format(Locale.US, "目标码率：%.1f Mbps", kbps / 1000.0));
         });
 
         customSummary.setPadding(0, dp(4), 0, dp(4));
@@ -544,6 +579,15 @@ final class NnSessionOverlay {
 
         segments(qualityCard, new String[]{"预设画质", "自定义码率"}, customBitrate[0] ? 1 : 0, idx -> {
             customBitrate[0] = idx == 1;
+            if (idx == 0) {
+                int kbps = bitrates[selectedPreset[0]];
+                bitrateVal[0] = kbps;
+                syncingBitrate[0] = true;
+                bitrateInput.setText(String.valueOf(kbps));
+                syncingBitrate[0] = false;
+                slider.setProgress(Math.max(0, Math.min(149, (kbps / 1000) - 1)));
+                customSummary.setText(String.format(Locale.US, "目标码率：%.1f Mbps", kbps / 1000.0));
+            }
             presetBox.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
             customBox.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
         });
@@ -565,7 +609,7 @@ final class NnSessionOverlay {
             resolution[0] = sizes[index][0];
             resolution[1] = sizes[index][1];
         });
-        TextView scaleTitle = text("画面缩放比例（即时生效）", SUBTLE, 12);
+        TextView scaleTitle = text("画面适配方式（即时生效）", SUBTLE, 12);
         scaleTitle.setPadding(0, dp(8), 0, dp(4));
         displayCard.addView(scaleTitle);
         segments(displayCard, new String[]{"适应屏幕", "铺满屏幕"}, game.isStretchVideo() ? 1 : 0,
@@ -677,8 +721,19 @@ final class NnSessionOverlay {
         }
     }
 
+    private void refreshSecurity() {
+        if (!disposed && panelOpen && drawerScroll != null && drawerScroll.getTag() == privacy) {
+            securityPanel(true);
+        }
+    }
+
     private void securityPanel() {
-        LinearLayout body = sheet("安全与声音", "");
+        securityPanel(false);
+    }
+
+    private void securityPanel(boolean keepScroll) {
+        LinearLayout body = sheet("安全与声音", "", keepScroll);
+        drawerScroll.setTag(privacy);
         NnStreamSettings current = game.streamSettings();
 
         LinearLayout hostSilentCard = card(0xff2b2b33, 0xff8a6534);
@@ -696,7 +751,24 @@ final class NnSessionOverlay {
 
         LinearLayout controlCard = card();
         toggleRow(controlCard, "仅观看模式", "开启后禁用触控、键盘、鼠标与手柄输入，防止误操作。",
-                game::isViewOnly, game::setViewOnly);
+                game::isViewOnly, enabled -> {
+                    game.setViewOnly(enabled);
+                    refreshSecurity();
+                });
+        if (!game.isViewOnly()) {
+            toggleRow(controlCard, privacy.isStarting() ? "隐私屏 · 连接中" : "隐私屏",
+                    "遮黑被控端显示器，断开后恢复。请先在被控设置中允许。",
+                    privacy::isEnabled, enabled -> {
+                        privacy.setEnabled(enabled);
+                        refreshSecurity();
+                    });
+            toggleRow(controlCard, clipboardSync.isStarting() ? "剪贴板同步 · 连接中" : "剪贴板同步",
+                    "双向同步新复制的文本（最多 64 KiB）。请勿复制敏感信息。",
+                    clipboardSync::isEnabled, enabled -> {
+                        clipboardSync.setEnabled(enabled);
+                        refreshSecurity();
+                    });
+        }
         toggleRow(controlCard, "本机扬声器静音", "仅静音当前手机端的声音输出。",
                 game::isLocalMute, game::setLocalMute);
         row(body, controlCard);

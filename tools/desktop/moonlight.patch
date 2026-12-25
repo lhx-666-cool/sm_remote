@@ -135,7 +135,7 @@ index ea70780..17ed026 100644
 +    QString m_PairingUniqueId;
  };
 diff --git a/app/backend/nvpairingmanager.cpp b/app/backend/nvpairingmanager.cpp
-index 82a67b7..b20a554 100644
+index 82a67b7..90f42f8 100644
 --- a/app/backend/nvpairingmanager.cpp
 +++ b/app/backend/nvpairingmanager.cpp
 @@ -1,6 +1,10 @@
@@ -169,13 +169,13 @@ index 82a67b7..b20a554 100644
 +        clean.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) == 0 ||
 +        clean.compare(QStringLiteral("roth"), Qt::CaseInsensitive) == 0) {
 +        const QString product = QSysInfo::prettyProductName().trimmed();
-+        clean = product.isEmpty() ? QStringLiteral("SM Remote Desktop")
-+                                  : QStringLiteral("SM Remote (%1)").arg(product);
++        clean = product.isEmpty() ? QStringLiteral("Desktop")
++                                  : product;
 +    }
 +    while (clean.toUtf8().size() > 64 && clean.size() > 1) {
 +        clean.chop(1);
 +    }
-+    return clean.isEmpty() ? QStringLiteral("SM Remote Desktop") : clean;
++    return clean.isEmpty() ? QStringLiteral("Desktop") : clean;
 +}
 +
 +struct ScopedPairingUid {
@@ -823,7 +823,7 @@ index 40c1e59..0c321bb 100644
 +        if (m_InputHandler) m_InputHandler->setToolbarCursorOverride(active);
 +    };
 +    std::unique_ptr<DesktopToolbar> toolbar = std::make_unique<DesktopToolbar>(
-+        m_Window, m_Preferences, std::move(toolbarCallbacks));
++        m_Window, m_Preferences, m_Computer->activeAddress, m_Computer->serverCert, std::move(toolbarCallbacks));
 +
      // Switch to async logging mode when we enter the SDL loop
      StreamUtils::enterAsyncLoggingMode();

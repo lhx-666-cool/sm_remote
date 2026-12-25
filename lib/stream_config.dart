@@ -167,6 +167,8 @@ class StreamSettings {
     final fps = json['fps'];
     final bitrate = json['bitrate'];
     final speed = json['pointerSpeed'];
+    final displayMode = json['displayMode'];
+    final videoDecoder = json['videoDecoder'];
     return StreamSettings(
       width: sizes.contains(size) ? size.$1! : 1920,
       height: sizes.contains(size) ? size.$2! : 1080,
@@ -178,9 +180,11 @@ class StreamSettings {
       absoluteMouse: json['absoluteMouse'] is bool
           ? json['absoluteMouse'] as bool
           : fallbackMouse,
-      displayMode: DesktopDisplayMode.fromString(json['displayMode'] as String?),
+      displayMode: DesktopDisplayMode.fromString(
+        displayMode is String ? displayMode : null,
+      ),
       videoDecoder: DesktopVideoDecoder.fromString(
-        json['videoDecoder'] as String?,
+        videoDecoder is String ? videoDecoder : null,
       ),
       stretchVideo: json['stretchVideo'] == true,
       mouseKeys: json['mouseKeys'] != false,

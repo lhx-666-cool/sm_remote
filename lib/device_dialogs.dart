@@ -32,10 +32,6 @@ class AddDeviceDialog extends StatefulWidget {
 }
 
 class _AddDeviceDialogState extends State<AddDeviceDialog> {
-  static const _accent = AppColors.accent;
-  static const _ink = AppColors.ink;
-  static const _muted = AppColors.muted;
-
   final _host = TextEditingController();
   final _port = TextEditingController(text: '${Device.defaultPort}');
   final _name = TextEditingController();
@@ -101,7 +97,7 @@ class _AddDeviceDialogState extends State<AddDeviceDialog> {
   }
 
   Future<void> _save() async {
-    if (_saving || !_form.currentState!.validate()) return;
+    if (_saving || !validateAndReveal(_form.currentState!)) return;
     final host = Device.normalizeHost(_host.text);
     final port = Device.normalizePort(_port.text);
     final name = _name.text.trim();
@@ -132,290 +128,194 @@ class _AddDeviceDialogState extends State<AddDeviceDialog> {
   @override
   Widget build(BuildContext context) => PopScope<Device>(
     canPop: !_saving,
-    child: Dialog(
-      backgroundColor: Colors.white,
-      surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 440, maxHeight: 620),
+    child: SettingsDialog(
+      title: '添加可控设备',
+      icon: Icons.add_to_queue_rounded,
+      saving: _saving,
+      onSave: _save,
+      saveLabel: '添加设备',
+      error: _error,
+      child: Form(
+        key: _form,
+        autovalidateMode: AutovalidateMode.onUserInteractionIfError,
         child: Column(
-          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(22, 18, 12, 10),
-              child: Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      '添加可控设备',
-                      style: TextStyle(
-                        color: _ink,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text('局域网发现', style: AppStyles.sectionHeading),
+                ),
+                if (_scanning)
+                  const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                else
+                  TextButton.icon(
+                    onPressed: _saving ? null : _scan,
+                    icon: const Icon(Icons.radar_rounded, size: 18),
+                    label: const Text('重新扫描'),
                   ),
-                  IconButton(
-                    tooltip: '重新扫描局域网',
-                    onPressed: _scanning || _saving ? null : _scan,
-                    icon: const Icon(Icons.radar_rounded, color: _accent),
-                  ),
-                  IconButton(
-                    onPressed: _saving ? null : () => Navigator.pop(context),
-                    icon: const Icon(Icons.close_rounded, color: _muted),
-                  ),
-                ],
-              ),
+              ],
             ),
-            const Divider(height: 1, color: Color(0xffe9eef2)),
-            Flexible(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 14, 20, 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+            const SizedBox(height: 8),
+            if (_discovered.isEmpty)
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: const BoxDecoration(
+                  color: AppColors.softSurface,
+                  borderRadius: AppRadii.control,
+                ),
+                child: Text(
+                  _scanning
+                      ? '正在搜索同一局域网内开启「本机被控」或 Sunshine 的电脑…'
+                      : '未发现设备。请确认两台设备在同一局域网，且电脑已开启被控。',
+                  style: AppStyles.caption,
+                ),
+              )
+            else
+              for (final item in _discovered)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: _DiscoveredTile(
+                    item: item,
+                    added: widget.exists(item.host, item.port),
+                    onTap: _saving ? null : () => _quickAdd(item),
+                  ),
+                ),
+            const Divider(height: 36),
+            const Text('手动输入地址', style: AppStyles.sectionHeading),
+            const SizedBox(height: 16),
+            LayoutBuilder(
+              builder: (context, box) {
+                final portWidth =
+                    40 + MediaQuery.textScalerOf(context).scale(58);
+                final stacked =
+                    box.maxWidth <
+                    portWidth + MediaQuery.textScalerOf(context).scale(180);
+                return Wrap(
+                  spacing: 12,
+                  runSpacing: 14,
                   children: [
-                    Row(
-                      children: [
-                        const Text(
-                          '局域网发现',
-                          style: TextStyle(
-                            color: _muted,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
+                    SizedBox(
+                      width: stacked
+                          ? box.maxWidth
+                          : box.maxWidth - portWidth - 12,
+                      child: TextFormField(
+                        controller: _host,
+                        enabled: !_saving,
+                        autocorrect: false,
+                        keyboardType: TextInputType.url,
+                        textInputAction: TextInputAction.next,
+                        decoration: const InputDecoration(
+                          labelText: '主机地址',
+                          hintText: '192.168.1.20',
+                          errorMaxLines: 4,
                         ),
-                        const SizedBox(width: 8),
-                        if (_scanning)
-                          const SizedBox.square(
-                            dimension: 13,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        const Spacer(),
-                        if (!_scanning)
-                          InkWell(
-                            onTap: _saving ? null : _scan,
-                            child: const Text(
-                              '重新扫描',
-                              style: TextStyle(
-                                color: _accent,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    if (_discovered.isEmpty)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 12,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xfff4f6f9),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          _scanning
-                              ? '正在搜索同一局域网内开启「本机被控」或 Sunshine 的电脑…'
-                              : '未自动发现设备，请确认两台设备在同一局域网，或下方手动输入地址。',
-                          style: const TextStyle(color: _muted, fontSize: 12.5),
-                        ),
-                      )
-                    else
-                      for (final item in _discovered)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: _DiscoveredTile(
-                            item: item,
-                            added: widget.exists(item.host, item.port),
-                            onTap: _saving ? null : () => _quickAdd(item),
-                          ),
-                        ),
-                    const SizedBox(height: 16),
-                    const Text(
-                      '手动输入地址',
-                      style: TextStyle(
-                        color: _muted,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                        validator: (value) {
+                          try {
+                            final host = Device.normalizeHost(value ?? '');
+                            final port =
+                                int.tryParse(_port.text.trim()) ??
+                                Device.defaultPort;
+                            return widget.exists(host, port)
+                                ? '此设备已在列表中'
+                                : null;
+                          } on FormatException catch (e) {
+                            return e.message;
+                          }
+                        },
                       ),
                     ),
-                    const SizedBox(height: 8),
-                    Form(
-                      key: _form,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(
-                                flex: 3,
-                                child: TextFormField(
-                                  controller: _host,
-                                  enabled: !_saving,
-                                  autocorrect: false,
-                                  keyboardType: TextInputType.url,
-                                  textInputAction: TextInputAction.next,
-                                  decoration: const InputDecoration(
-                                    labelText: '主机地址',
-                                    hintText: '192.168.1.20',
-                                    filled: true,
-                                    fillColor: Color(0xfff4f6f9),
-                                    border: OutlineInputBorder(
-                                      borderRadius: BorderRadius.all(
-                                        Radius.circular(12),
-                                      ),
-                                      borderSide: BorderSide.none,
-                                    ),
-                                  ),
-                                  validator: (value) {
-                                    try {
-                                      final host = Device.normalizeHost(
-                                        value ?? '',
-                                      );
-                                      final port =
-                                          int.tryParse(_port.text.trim()) ??
-                                          Device.defaultPort;
-                                      return widget.exists(host, port)
-                                          ? '此设备已在列表中'
-                                          : null;
-                                    } on FormatException catch (e) {
-                                      return e.message;
-                                    }
-                                  },
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              SizedBox(
-                                width: 96,
-                                child: TextFormField(
-                                  controller: _port,
-                                  enabled: !_saving,
-                                  keyboardType: TextInputType.number,
-                                  inputFormatters: [
-                                    FilteringTextInputFormatter.digitsOnly,
-                                  ],
-                                  textInputAction: TextInputAction.next,
-                                  onChanged: (_) => _form.currentState?.validate(),
-                                  decoration: const InputDecoration(
-                                    labelText: '端口',
-                                    hintText: '47989',
-                                    filled: true,
-                                    fillColor: Color(0xfff4f6f9),
-                                    border: OutlineInputBorder(
-                                      borderRadius: BorderRadius.all(
-                                        Radius.circular(12),
-                                      ),
-                                      borderSide: BorderSide.none,
-                                    ),
-                                  ),
-                                  validator: (value) {
-                                    try {
-                                      Device.normalizePort(value);
-                                      return null;
-                                    } on FormatException catch (e) {
-                                      return e.message;
-                                    }
-                                  },
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          TextFormField(
-                            controller: _name,
-                            enabled: !_saving,
-                            textInputAction: TextInputAction.done,
-                            decoration: const InputDecoration(
-                              labelText: '设备名称（可选）',
-                              hintText: '留空跟随被控端名称',
-                              filled: true,
-                              fillColor: Color(0xfff4f6f9),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.all(
-                                  Radius.circular(12),
-                                ),
-                                borderSide: BorderSide.none,
-                              ),
-                            ),
-                            onFieldSubmitted: (_) => _save(),
-                          ),
-                          const SizedBox(height: 12),
-                          const Text(
-                            '设备系统（影响图标与封面风格）',
-                            style: TextStyle(color: _muted, fontSize: 12),
-                          ),
-                          const SizedBox(height: 6),
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
-                            children: [
-                              for (final os in const [
-                                DeviceOs.unknown,
-                                DeviceOs.windows,
-                                DeviceOs.macos,
-                                DeviceOs.linux,
-                              ])
-                                ChoiceChip(
-                                  label: Text(os.label),
-                                  avatar: Icon(deviceOsIcon(os), size: 16),
-                                  selected: _os == os,
-                                  onSelected: _saving
-                                      ? null
-                                      : (_) => setState(() => _os = os),
-                                ),
-                            ],
-                          ),
-                          if (_error != null)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 10),
-                              child: Text(
-                                _error!,
-                                style: TextStyle(
-                                  color: Theme.of(context).colorScheme.error,
-                                ),
-                              ),
-                            ),
+                    SizedBox(
+                      width: stacked ? box.maxWidth : portWidth,
+                      child: TextFormField(
+                        controller: _port,
+                        enabled: !_saving,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
                         ],
+                        textInputAction: TextInputAction.next,
+                        decoration: const InputDecoration(
+                          labelText: '端口',
+                          hintText: '47989',
+                          errorMaxLines: 3,
+                        ),
+                        validator: (value) {
+                          try {
+                            Device.normalizePort(value);
+                            return null;
+                          } on FormatException catch (e) {
+                            return e.message;
+                          }
+                        },
                       ),
                     ),
                   ],
-                ),
-              ),
+                );
+              },
             ),
-            const Divider(height: 1, color: Color(0xffe9eef2)),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: _saving ? null : () => Navigator.pop(context),
-                    child: const Text('取消'),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: _accent,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    onPressed: _saving ? null : _save,
-                    child: Text(_saving ? '保存中…' : '添加设备'),
-                  ),
-                ],
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _name,
+              enabled: !_saving,
+              textInputAction: TextInputAction.done,
+              decoration: const InputDecoration(
+                labelText: '设备名称（可选）',
+                hintText: '留空跟随被控端名称',
               ),
+              onFieldSubmitted: (_) => _save(),
+            ),
+            const SizedBox(height: 16),
+            _SystemPicker(
+              selected: _os,
+              onSelect: _saving ? null : (os) => setState(() => _os = os),
             ),
           ],
         ),
       ),
     ),
+  );
+}
+
+class _SystemPicker extends StatelessWidget {
+  const _SystemPicker({required this.selected, required this.onSelect});
+
+  final DeviceOs selected;
+  final ValueChanged<DeviceOs>? onSelect;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const Text('系统类型', style: AppStyles.caption),
+      const SizedBox(height: 6),
+      Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          for (final os in DeviceOs.values)
+            if (os != DeviceOs.android || os == selected)
+              ChoiceChip(
+                avatar: Icon(
+                  deviceOsIcon(os),
+                  size: 17,
+                  color: os == selected ? AppColors.accent : AppColors.muted,
+                ),
+                label: Text(os.label),
+                selected: os == selected,
+                showCheckmark: false,
+                selectedColor: AppColors.accentSoft,
+                side: BorderSide(
+                  color: os == selected ? AppColors.accent : AppColors.line,
+                ),
+                onSelected: onSelect == null ? null : (_) => onSelect!(os),
+              ),
+        ],
+      ),
+    ],
   );
 }
 
@@ -433,11 +333,8 @@ class _DiscoveredTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: const Color(0xfff4f7fc),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: const BorderSide(color: Color(0xffdfe8f6)),
-      ),
+      color: AppColors.softSurface,
+      shape: AppStyles.panel,
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
         onTap: added ? null : onTap,
@@ -449,9 +346,7 @@ class _DiscoveredTile extends StatelessWidget {
                 width: 36,
                 height: 36,
                 decoration: BoxDecoration(
-                  color: added
-                      ? const Color(0xffe3e8ee)
-                      : const Color(0xff256bf4),
+                  color: added ? AppColors.muted : AppColors.accent,
                   borderRadius: BorderRadius.circular(9),
                 ),
                 child: Icon(
@@ -470,7 +365,7 @@ class _DiscoveredTile extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        color: Color(0xff141c24),
+                        color: AppColors.ink,
                         fontWeight: FontWeight.w600,
                         fontSize: 13.5,
                       ),
@@ -478,10 +373,7 @@ class _DiscoveredTile extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text(
                       '${item.port == Device.defaultPort ? item.host : '${item.host}:${item.port}'}${item.latencyMs != null ? ' · ${item.latencyMs}ms' : ''}',
-                      style: const TextStyle(
-                        color: Color(0xff64727e),
-                        fontSize: 12,
-                      ),
+                      style: AppStyles.caption,
                     ),
                   ],
                 ),
@@ -492,13 +384,13 @@ class _DiscoveredTile extends StatelessWidget {
                   vertical: 5,
                 ),
                 decoration: BoxDecoration(
-                  color: added ? Colors.white : const Color(0xff256bf4),
+                  color: added ? AppColors.successSoft : AppColors.accent,
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Text(
                   added ? '已添加' : '添加',
                   style: TextStyle(
-                    color: added ? const Color(0xff64727e) : Colors.white,
+                    color: added ? AppColors.success : Colors.white,
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
                   ),
@@ -531,14 +423,14 @@ class _RenameDeviceDialogState extends State<RenameDeviceDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
+    return scrollablePrompt(
       title: const Text('修改被控端名称'),
-      scrollable: true,
       content: SizedBox(
         width: 360,
         child: TextFormField(
           key: _name,
           initialValue: widget.device.name,
+          autovalidateMode: AutovalidateMode.onUserInteractionIfError,
           autofocus: true,
           selectAllOnFocus: true,
           decoration: InputDecoration(
@@ -568,11 +460,7 @@ class _RenameDeviceDialogState extends State<RenameDeviceDialog> {
 }
 
 class EditDeviceDialog extends StatefulWidget {
-  const EditDeviceDialog({
-    required this.device,
-    this.exists,
-    super.key,
-  });
+  const EditDeviceDialog({required this.device, this.exists, super.key});
 
   final Device device;
   final bool Function(String host, int port)? exists;
@@ -598,13 +486,13 @@ class _EditDeviceDialogState extends State<EditDeviceDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      scrollable: true,
+    return scrollablePrompt(
       title: const Text('编辑设备信息'),
       content: SizedBox(
         width: 360,
         child: Form(
           key: _form,
+          autovalidateMode: AutovalidateMode.onUserInteractionIfError,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -614,6 +502,7 @@ class _EditDeviceDialogState extends State<EditDeviceDialog> {
                 decoration: const InputDecoration(
                   labelText: '设备名称',
                   helperText: '修改后仅在此控制端显示',
+                  helperMaxLines: 3,
                 ),
                 validator: (value) =>
                     value == null || value.trim().isEmpty ? '请输入设备名称' : null,
@@ -626,6 +515,7 @@ class _EditDeviceDialogState extends State<EditDeviceDialog> {
                 decoration: const InputDecoration(
                   labelText: '服务端口（默认 47989）',
                   hintText: '47989',
+                  errorMaxLines: 3,
                 ),
                 validator: (value) {
                   try {
@@ -648,6 +538,7 @@ class _EditDeviceDialogState extends State<EditDeviceDialog> {
                 decoration: const InputDecoration(
                   labelText: 'MAC 地址（用于局域网唤醒 WoL）',
                   hintText: '例如 AA:BB:CC:DD:EE:FF，留空清除',
+                  errorMaxLines: 4,
                 ),
                 validator: (value) {
                   try {
@@ -659,24 +550,9 @@ class _EditDeviceDialogState extends State<EditDeviceDialog> {
                 },
               ),
               const SizedBox(height: 14),
-              const Text(
-                '系统类型',
-                style: TextStyle(fontSize: 12, color: Color(0xff64727e)),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final os in DeviceOs.values)
-                    if (os != DeviceOs.android || os == _os)
-                      ChoiceChip(
-                        label: Text(os.label),
-                        avatar: Icon(deviceOsIcon(os), size: 16),
-                        selected: _os == os,
-                        onSelected: (_) => setState(() => _os = os),
-                      ),
-                ],
+              _SystemPicker(
+                selected: _os,
+                onSelect: (os) => setState(() => _os = os),
               ),
             ],
           ),
@@ -689,18 +565,20 @@ class _EditDeviceDialogState extends State<EditDeviceDialog> {
         ),
         FilledButton(
           onPressed: () {
-            if (!_form.currentState!.validate()) return;
+            if (!validateAndReveal(_form.currentState!)) return;
             final mac = Device.normalizeMac(_mac.text);
             final port = Device.normalizePort(_port.text);
             final name = _name.text.trim();
-            Navigator.pop(
+            final original = widget.device;
+            final os = _os;
+            Navigator.pop<DeviceChange>(
               context,
-              widget.device.copyWith(
-                name: name == widget.device.name ? null : name,
+              (current) => current.copyWith(
+                name: name == original.name ? null : name,
                 port: port,
-                os: _os,
-                macAddress: mac,
-                clearMacAddress: mac == null,
+                os: os == original.os ? null : os,
+                macAddress: mac == original.macAddress ? null : mac,
+                clearMacAddress: mac == null && original.macAddress != null,
               ),
             );
           },
@@ -742,20 +620,20 @@ class _AddQuickAppDialogState extends State<AddQuickAppDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      scrollable: true,
+    return scrollablePrompt(
       title: const Text('添加快速启动应用'),
       content: SizedBox(
         width: 360,
         child: Form(
           key: _form,
+          autovalidateMode: AutovalidateMode.onUserInteractionIfError,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                '应用名称需与被控电脑 Sunshine（或本机被控）发布的应用名一致',
-                style: TextStyle(fontSize: 12, color: Color(0xff64727e)),
+                '应用名要与被控电脑在「本机被控」或 Sunshine 中发布的名称一致。',
+                style: AppStyles.caption,
               ),
               const SizedBox(height: 10),
               Wrap(
@@ -764,7 +642,11 @@ class _AddQuickAppDialogState extends State<AddQuickAppDialog> {
                 children: [
                   for (final preset in _presets)
                     ActionChip(
-                      label: Text('${preset.label} (${preset.name})'),
+                      label: Text(
+                        preset.label == preset.name
+                            ? preset.label
+                            : '${preset.label} (${preset.name})',
+                      ),
                       onPressed: () {
                         _name.text = preset.name;
                         _label.text = preset.label;
@@ -810,7 +692,7 @@ class _AddQuickAppDialogState extends State<AddQuickAppDialog> {
         ),
         FilledButton(
           onPressed: () {
-            if (!_form.currentState!.validate()) return;
+            if (!validateAndReveal(_form.currentState!)) return;
             final name = _name.text.trim();
             final label = _label.text.trim();
             Navigator.pop(

@@ -45,6 +45,9 @@ previous_patches=(
     ab6c951e4ba78c4fd8d856b482bb863add7fd2b135617c7ee8e1a12853ad4871
     b5cbaf8d18b62eb7c038050877a690425c09833b11c91c4e2aa66f39b0021877
     01bf437d72f5f8b142c3f5bbec75d77ffd57476968d5a4bbd17c04f48a7701f5
+    2ddd9fbb422a4e80d003454d7f4f6241a6a00ed2d9f0d1a4659b6f7f5d78215b
+    46b8491894a0150f3c243a23e2f94084f0f0d200e8a9c212f5918740ca73fb0c
+    da3cbadc4570504e7be2378c6d6cd37b37217fe44cf411ca60c1fd3f2b80dd9b
 )
 if [[ -n "$(git -C "$moonlight" ls-files --others --exclude-standard -- ':!.nnremote-prepared' ':!.smremote-prepared')" ]]; then
     echo "Unexpected untracked sources in $moonlight" >&2
