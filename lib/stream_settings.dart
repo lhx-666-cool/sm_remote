@@ -33,11 +33,10 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
   late var _size = (widget.initial.width, widget.initial.height);
   late var _fps = widget.initial.fps;
   late var _bitrate = widget.initial.bitrate;
-  late var _presetBitrate =
-      StreamSettings.presets.containsKey(widget.initial.bitrate)
+  static const _custom = 0;
+  late var _quality = StreamSettings.presets.containsKey(widget.initial.bitrate)
       ? widget.initial.bitrate
-      : const StreamSettings().bitrate;
-  late var _customBitrate = _presetBitrate != widget.initial.bitrate;
+      : _custom;
   late var _playHostAudio = widget.initial.playHostAudio;
   late var _absoluteMouse = widget.initial.absoluteMouse;
   late var _displayMode = widget.initial.displayMode;
@@ -65,9 +64,9 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
       _saving = true;
       _error = null;
     });
-    final chosenBitrate = _customBitrate
+    final chosenBitrate = _quality == _custom
         ? int.parse(_bitrateInput.text.trim())
-        : _presetBitrate;
+        : _quality;
     final next = StreamSettings(
       width: _size.$1,
       height: _size.$2,
@@ -123,11 +122,9 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
   @override
   Widget build(BuildContext context) {
     final isAndroid = Theme.of(context).platform == TargetPlatform.android;
-    final colors = context.colors;
     return PopScope(
       canPop: !_saving,
       child: SettingsDialog(
-        icon: Icons.tune_rounded,
         title: _isPerDevice ? '设备串流设置' : '默认串流设置',
         saving: _saving,
         saveLabel: '保存配置',
@@ -151,274 +148,76 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
                   widget.deviceName ?? '设备',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: colors.primary,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  style: context.sectionHeading,
                 ),
               Text(
                 _isPerDevice
                     ? (widget.hasDeviceOverride
-                          ? '当前使用独立配置，下次连接生效。'
+                          ? '此设备使用独立设置，更改将在下次连接时生效。'
                           : '当前跟随全局设置，保存后仅对此设备生效。')
-                    : '适用于所有未单独配置的设备。',
+                    : '适用于所有未单独设置的设备，下次连接时生效。',
                 style: context.caption,
               ),
-              const SizedBox(height: 18),
-              _label('串流分辨率'),
-              SegmentRow<(int, int)>(
-                items: [
-                  for (final size in StreamSettings.sizes)
-                    (
-                      size,
-                      switch (size) {
-                        (1280, 720) => '720p',
-                        (1920, 1080) => '1080p',
-                        (2560, 1440) => '1440p',
-                        (3840, 2160) => '4K',
-                        _ => '${size.$1}',
-                      },
-                    ),
-                ],
-                selected: _size,
-                onSelect: _saving ? null : (v) => setState(() => _size = v),
+              _section('画面'),
+              _choice(
+                '分辨率',
+                _size,
+                {
+                  for (final (w, h) in StreamSettings.sizes)
+                    (w, h): '$w × $h  (${h == 2160 ? '4K' : '${h}p'})',
+                },
+                (v) => _size = v,
+                compactLabel: (size) => '${size.$1} × ${size.$2}',
               ),
-              const SizedBox(height: 14),
-              _label('帧率'),
-              SegmentRow<int>(
-                items: [
-                  for (final rate in StreamSettings.rates) (rate, '$rate帧'),
-                ],
-                selected: _fps,
-                onSelect: _saving ? null : (v) => setState(() => _fps = v),
-              ),
-              const SizedBox(height: 14),
-              _label('画质与码率'),
-              SegmentRow<bool>(
-                items: const [(false, '预设画质'), (true, '自定义码率')],
-                selected: _customBitrate,
-                onSelect: _saving
-                    ? null
-                    : (v) => setState(() => _customBitrate = v),
-              ),
-              const SizedBox(height: 8),
-              if (!_customBitrate)
-                SegmentRow<int>(
-                  items: [
-                    for (final entry in StreamSettings.presets.entries)
-                      (entry.key, '${entry.value}\n${entry.key ~/ 1000}M'),
-                  ],
-                  selected: _presetBitrate,
-                  onSelect: _saving
-                      ? null
-                      : (v) => setState(() => _presetBitrate = v),
-                )
-              else
-                Container(
-                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-                  decoration: BoxDecoration(
-                    color: colors.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              '目标码率',
-                              style: TextStyle(
-                                color: colors.onSurface,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ),
-                          Text(
-                            '${(_bitrate / 1000).toStringAsFixed(1)} Mbps',
-                            style: TextStyle(
-                              color: colors.primary,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ),
-                      Slider(
-                        value: _bitrate.clamp(1000, 150000).toDouble(),
-                        min: 1000,
-                        max: 150000,
-                        divisions: 149,
-                        activeColor: colors.primary,
-                        onChanged: _saving
-                            ? null
-                            : (v) => setState(() {
-                                _bitrate = v.round();
-                                _bitrateInput.text = '$_bitrate';
-                              }),
-                      ),
-                      TextFormField(
-                        controller: _bitrateInput,
-                        enabled: !_saving,
-                        keyboardType: TextInputType.number,
-                        decoration: InputDecoration(
-                          labelText: '精确码率（kbps，1000–150000）',
-                          isDense: true,
-                          fillColor: colors.surface,
-                        ),
-                        onChanged: (raw) {
-                          final parsed = int.tryParse(raw.trim());
-                          if (parsed != null &&
-                              parsed >= 1000 &&
-                              parsed <= 150000) {
-                            setState(() => _bitrate = parsed);
-                          }
-                        },
-                        validator: (value) {
-                          final number = int.tryParse(value?.trim() ?? '');
-                          return number == null ||
-                                  number < 1000 ||
-                                  number > 150000
-                              ? '请输入 1000–150000'
-                              : null;
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-              const Divider(height: 36),
-              _label('默认操控方式'),
-              SegmentRow<bool>(
-                items: const [(true, '直接定位 / 触控'), (false, '相对移动 / 触控板')],
-                selected: _absoluteMouse,
-                onSelect: _saving
-                    ? null
-                    : (v) => setState(() => _absoluteMouse = v),
-              ),
+              _choice('帧率', _fps, {
+                for (final rate in StreamSettings.rates) rate: '$rate fps',
+              }, (v) => _fps = v),
+              _choice('画质与码率', _quality, {
+                for (final entry in StreamSettings.presets.entries)
+                  entry.key: '${entry.value}  ${entry.key ~/ 1000} Mbps',
+                _custom: '自定义码率',
+              }, (v) => _quality = v),
+              if (_quality == _custom) _bitrateControls(),
               if (!isAndroid) ...[
-                const SizedBox(height: 14),
-                _label('桌面窗口显示'),
-                SegmentRow<DesktopDisplayMode>(
-                  items: [
-                    for (final mode in DesktopDisplayMode.values)
-                      (mode, mode.label),
-                  ],
-                  selected: _displayMode,
-                  onSelect: _saving
-                      ? null
-                      : (v) => setState(() => _displayMode = v),
-                ),
-                const SizedBox(height: 14),
-                _label('视频解码器'),
-                SegmentRow<DesktopVideoDecoder>(
-                  items: [
-                    for (final dec in DesktopVideoDecoder.values)
-                      (dec, dec.label),
-                  ],
-                  selected: _videoDecoder,
-                  onSelect: _saving
-                      ? null
-                      : (v) => setState(() => _videoDecoder = v),
-                ),
-              ] else ...[
-                const SizedBox(height: 14),
-                _label('触控板指针灵敏度'),
-                SegmentRow<double>(
-                  items: const [(0.6, '精细 · 慢'), (1.0, '标准'), (1.5, '快速')],
-                  selected: _pointerSpeed,
-                  onSelect: _saving
-                      ? null
-                      : (v) => setState(() => _pointerSpeed = v),
+                _choice('显示模式', _displayMode, {
+                  for (final mode in DesktopDisplayMode.values)
+                    mode: mode.label,
+                }, (v) => _displayMode = v),
+                _choice('视频解码器', _videoDecoder, {
+                  for (final decoder in DesktopVideoDecoder.values)
+                    decoder: decoder.label,
+                }, (v) => _videoDecoder = v),
+              ] else
+                _toggle('拉伸画面铺满全屏', _stretchVideo, (v) => _stretchVideo = v),
+              _section('操控'),
+              _choice('鼠标模式', _absoluteMouse, {
+                true: isAndroid ? '直接触控' : '绝对定位',
+                false: isAndroid ? '触控板' : '相对移动',
+              }, (v) => _absoluteMouse = v),
+              if (isAndroid) ...[
+                _choice('指针灵敏度', _pointerSpeed, {
+                  0.6: '精细',
+                  1.0: '标准',
+                  1.5: '快速',
+                  if (!StreamSettings.pointerSpeeds.contains(_pointerSpeed))
+                    _pointerSpeed: '$_pointerSpeed×',
+                }, (v) => _pointerSpeed = v),
+                _toggle('默认显示鼠标按键', _mouseKeys, (v) => _mouseKeys = v),
+                _toggle('默认显示滚轮条', _scrollStrip, (v) => _scrollStrip = v),
+                _toggle(
+                  '默认启用虚拟手柄',
+                  _virtualController,
+                  (v) => _virtualController = v,
                 ),
               ],
-              const Divider(height: 36),
-              _label('声音与会话工具'),
-              Material(
-                color: colors.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(14),
-                clipBehavior: Clip.antiAlias,
-                child: Column(
-                  children: [
-                    SwitchListTile(
-                      title: const Text(
-                        '被控端静音运行',
-                        style: TextStyle(fontSize: 14),
-                      ),
-                      subtitle: const Text(
-                        '开启后声音仅在当前设备播放；关闭则被控电脑同时发声',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                      value: !_playHostAudio,
-                      onChanged: _saving
-                          ? null
-                          : (v) => setState(() => _playHostAudio = !v),
-                    ),
-                    if (isAndroid) ...[
-                      const Divider(height: 1, indent: 16, endIndent: 16),
-                      SwitchListTile(
-                        title: const Text(
-                          '默认显示鼠标按键',
-                          style: TextStyle(fontSize: 14),
-                        ),
-                        value: _mouseKeys,
-                        onChanged: _saving
-                            ? null
-                            : (v) => setState(() => _mouseKeys = v),
-                      ),
-                      const Divider(height: 1, indent: 16, endIndent: 16),
-                      SwitchListTile(
-                        title: const Text(
-                          '默认显示滚轮条',
-                          style: TextStyle(fontSize: 14),
-                        ),
-                        value: _scrollStrip,
-                        onChanged: _saving
-                            ? null
-                            : (v) => setState(() => _scrollStrip = v),
-                      ),
-                      const Divider(height: 1, indent: 16, endIndent: 16),
-                      SwitchListTile(
-                        title: const Text(
-                          '默认启用虚拟手柄',
-                          style: TextStyle(fontSize: 14),
-                        ),
-                        value: _virtualController,
-                        onChanged: _saving
-                            ? null
-                            : (v) => setState(() => _virtualController = v),
-                      ),
-                      const Divider(height: 1, indent: 16, endIndent: 16),
-                      SwitchListTile(
-                        title: const Text(
-                          '画面铺满全屏',
-                          style: TextStyle(fontSize: 14),
-                        ),
-                        subtitle: const Text(
-                          '拉伸画面填满屏幕，关闭则保持原始宽高比',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                        value: _stretchVideo,
-                        onChanged: _saving
-                            ? null
-                            : (v) => setState(() => _stretchVideo = v),
-                      ),
-                    ],
-                    const Divider(height: 1, indent: 16, endIndent: 16),
-                    SwitchListTile(
-                      title: const Text(
-                        '默认开启串流诊断浮窗',
-                        style: TextStyle(fontSize: 14),
-                      ),
-                      value: _diagnostics,
-                      onChanged: _saving
-                          ? null
-                          : (v) => setState(() => _diagnostics = v),
-                    ),
-                  ],
-                ),
+              _section('声音与诊断'),
+              _toggle(
+                '被控端静音运行',
+                !_playHostAudio,
+                (v) => _playHostAudio = !v,
+                hint: '仅在当前设备播放声音',
               ),
+              _toggle('默认开启串流诊断浮窗', _diagnostics, (v) => _diagnostics = v),
             ],
           ),
         ),
@@ -426,15 +225,132 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
     );
   }
 
-  Widget _label(String text) => Padding(
-    padding: const EdgeInsets.only(bottom: 7),
-    child: Text(
-      text,
-      style: TextStyle(
-        color: context.colors.onSurface,
-        fontSize: 14,
-        fontWeight: FontWeight.w600,
-      ),
+  Widget _section(String label) => Padding(
+    padding: const EdgeInsets.only(top: 12, bottom: 4),
+    child: Row(
+      spacing: 12,
+      children: [
+        Text(label, style: context.sectionHeading),
+        const Expanded(child: Divider()),
+      ],
     ),
+  );
+
+  Widget _choice<T extends Object>(
+    String label,
+    T value,
+    Map<T, String> options,
+    ValueChanged<T> change, {
+    String Function(T)? compactLabel,
+  }) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 4),
+    child: LayoutBuilder(
+      builder: (context, box) {
+        final compact =
+            box.maxWidth < MediaQuery.textScalerOf(context).scale(320);
+        final field = DropdownButtonFormField<T>(
+          initialValue: value,
+          isExpanded: true,
+          borderRadius: AppRadii.control,
+          dropdownColor: context.colors.surface,
+          style: Theme.of(context).textTheme.bodyMedium,
+          decoration: InputDecoration(
+            isDense: true,
+            contentPadding: EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: compact ? 11 : 6,
+            ),
+            labelText: compact ? label : null,
+          ),
+          selectedItemBuilder: (_) => [
+            for (final entry in options.entries)
+              Text(
+                compact && compactLabel != null
+                    ? compactLabel(entry.key)
+                    : entry.value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+          ],
+          itemHeight: null,
+          items: [
+            for (final entry in options.entries)
+              DropdownMenuItem(value: entry.key, child: Text(entry.value)),
+          ],
+          onChanged: _saving
+              ? null
+              : (v) {
+                  if (v != null) setState(() => change(v));
+                },
+        );
+        if (compact) return field;
+        return Row(
+          children: [
+            Expanded(child: Text(label)),
+            Expanded(
+              flex: 2,
+              child: Semantics(label: label, child: field),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+
+  Widget _bitrateControls() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Slider(
+        value: _bitrate.toDouble(),
+        min: 1000,
+        max: 150000,
+        divisions: 149,
+        label: '${(_bitrate / 1000).toStringAsFixed(1)} Mbps',
+        onChanged: _saving
+            ? null
+            : (v) => setState(() {
+                _bitrate = v.round();
+                _bitrateInput.text = '$_bitrate';
+              }),
+      ),
+      TextFormField(
+        controller: _bitrateInput,
+        enabled: !_saving,
+        keyboardType: TextInputType.number,
+        decoration: const InputDecoration(
+          labelText: '精确码率（1000–150000）',
+          suffixText: 'kbps',
+          isDense: true,
+        ),
+        onChanged: (raw) {
+          final parsed = int.tryParse(raw.trim());
+          if (parsed != null && parsed >= 1000 && parsed <= 150000) {
+            setState(() => _bitrate = parsed);
+          }
+        },
+        validator: (raw) {
+          final number = int.tryParse(raw?.trim() ?? '');
+          return number == null || number < 1000 || number > 150000
+              ? '请输入 1000–150000'
+              : null;
+        },
+      ),
+      const SizedBox(height: 8),
+    ],
+  );
+
+  Widget _toggle(
+    String label,
+    bool value,
+    ValueChanged<bool> change, {
+    String? hint,
+  }) => CheckboxListTile(
+    contentPadding: EdgeInsets.zero,
+    controlAffinity: ListTileControlAffinity.leading,
+    dense: true,
+    title: Text(label, style: const TextStyle(fontSize: 14)),
+    subtitle: hint == null ? null : Text(hint, style: context.caption),
+    value: value,
+    onChanged: _saving ? null : (v) => setState(() => change(v!)),
   );
 }

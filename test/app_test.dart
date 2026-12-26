@@ -37,7 +37,7 @@ void main() {
           AppLifecycleState.resumed,
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('使用帮助'));
+        await tester.tap(find.byTooltip('使用帮助'));
         await tester.pumpAndSettle();
         expect(find.text('检查更新'), findsOneWidget);
         expect(requests, isEmpty);
@@ -62,9 +62,13 @@ void main() {
       Brightness brightness() =>
           Theme.of(tester.element(find.byType(DeviceHome))).brightness;
       Future<void> choose(String label) async {
-        await tester.tap(find.text('外观'));
+        await tester.tap(find.byTooltip('设置'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text(label));
+        final option = find.ancestor(
+          of: find.text(label),
+          matching: find.byWidgetPredicate((w) => w is CheckedPopupMenuItem),
+        );
+        await tester.tap(option);
         await tester.pumpAndSettle();
       }
 

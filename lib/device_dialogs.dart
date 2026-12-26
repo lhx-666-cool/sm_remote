@@ -130,7 +130,6 @@ class _AddDeviceDialogState extends State<AddDeviceDialog> {
     canPop: !_saving,
     child: SettingsDialog(
       title: '添加可控设备',
-      icon: Icons.add_to_queue_rounded,
       saving: _saving,
       onSave: _save,
       saveLabel: '添加设备',
@@ -285,41 +284,31 @@ class _SystemPicker extends StatelessWidget {
   final ValueChanged<DeviceOs>? onSelect;
 
   @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('系统类型', style: context.caption),
-        const SizedBox(height: 6),
-        Wrap(
-          spacing: 8,
-          runSpacing: 4,
-          children: [
-            for (final os in DeviceOs.values)
-              if (os != DeviceOs.android || os == selected)
-                ChoiceChip(
-                  avatar: Icon(
-                    deviceOsIcon(os),
-                    size: 17,
-                    color: os == selected ? colors.primary : colors.muted,
-                  ),
-                  label: Text(os.label),
-                  selected: os == selected,
-                  showCheckmark: false,
-                  selectedColor: colors.primaryContainer,
-                  side: BorderSide(
-                    color: os == selected
-                        ? colors.primary
-                        : colors.outlineVariant,
-                  ),
-                  onSelected: onSelect == null ? null : (_) => onSelect!(os),
-                ),
-          ],
-        ),
-      ],
-    );
-  }
+  Widget build(BuildContext context) => DropdownButtonFormField<DeviceOs>(
+    initialValue: selected,
+    decoration: const InputDecoration(labelText: '系统类型'),
+    borderRadius: AppRadii.control,
+    isExpanded: true,
+    items: [
+      for (final os in DeviceOs.values)
+        if (os != DeviceOs.android || os == selected)
+          DropdownMenuItem(
+            value: os,
+            child: Row(
+              spacing: 10,
+              children: [
+                Icon(deviceOsIcon(os), size: 18, color: context.colors.muted),
+                Text(os.label),
+              ],
+            ),
+          ),
+    ],
+    onChanged: onSelect == null
+        ? null
+        : (os) {
+            if (os != null) onSelect!(os);
+          },
+  );
 }
 
 class _DiscoveredTile extends StatelessWidget {
@@ -340,26 +329,18 @@ class _DiscoveredTile extends StatelessWidget {
       color: colors.surfaceContainerLow,
       shape: context.panel,
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: AppRadii.card,
         onTap: added ? null : onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           child: Row(
             children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: added ? colors.muted : colors.primary,
-                  borderRadius: BorderRadius.circular(9),
-                ),
-                child: Icon(
-                  deviceOsIcon(item.os),
-                  color: added ? colors.surface : colors.onPrimary,
-                  size: 19,
-                ),
+              Icon(
+                deviceOsIcon(item.os),
+                size: 21,
+                color: colors.onSurfaceVariant,
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -382,23 +363,9 @@ class _DiscoveredTile extends StatelessWidget {
                   ],
                 ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: added ? colors.successSoft : colors.primary,
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Text(
-                  added ? '已添加' : '添加',
-                  style: TextStyle(
-                    color: added ? colors.success : colors.onPrimary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
+              Text(
+                added ? '已添加' : '添加',
+                style: TextStyle(color: added ? colors.muted : colors.primary),
               ),
             ],
           ),

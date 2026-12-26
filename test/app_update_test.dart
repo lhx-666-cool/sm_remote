@@ -77,7 +77,7 @@ void main() {
     );
     await tester.pumpWidget(MaterialApp(home: home));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('使用帮助'));
+    await tester.tap(find.byTooltip('使用帮助'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('检查更新'));
     await http.runWithClient(

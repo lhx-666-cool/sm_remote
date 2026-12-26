@@ -512,27 +512,13 @@ class _HostPageState extends State<HostPage> {
           runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: running ? colors.successSoft : colors.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                spacing: 6,
-                children: [
-                  Icon(Icons.circle, size: 8, color: statusColor),
-                  Text(
-                    running ? '运行中' : '已关闭',
-                    style: TextStyle(
-                      color: statusColor,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 6,
+              children: [
+                Icon(Icons.circle, size: 8, color: statusColor),
+                Text(running ? '运行中' : '已关闭', style: detail.copyWith(color: statusColor)),
+              ],
             ),
             Text('端口 ${running ? _host.port : _settings.port}', style: detail),
           ],
@@ -573,18 +559,7 @@ class _HostPageState extends State<HostPage> {
               Row(
                 spacing: 16,
                 children: [
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: colors.primaryContainer,
-                      borderRadius: AppRadii.card,
-                    ),
-                    child: Icon(
-                      Icons.desktop_windows_outlined,
-                      color: colors.primary,
-                      size: 28,
-                    ),
-                  ),
+                  Icon(Icons.desktop_windows_outlined, color: colors.onSurfaceVariant, size: 30),
                   Expanded(child: identity),
                   controls,
                 ],

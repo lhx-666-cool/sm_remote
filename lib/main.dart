@@ -60,31 +60,8 @@ class _MainAppState extends State<MainApp> {
     }
   }
 
-  Future<void> _openAppearance(BuildContext context) async {
-    final current = _mode ?? ThemeMode.system;
-    final selected = await showDialog<ThemeMode>(
-      context: context,
-      builder: (dialog) => SimpleDialog(
-        title: const Text('外观'),
-        children: [
-          for (final (mode, label, icon) in const [
-            (ThemeMode.system, '跟随系统', Icons.brightness_auto_outlined),
-            (ThemeMode.light, '浅色模式', Icons.light_mode_outlined),
-            (ThemeMode.dark, '暗色模式', Icons.dark_mode_outlined),
-          ])
-            ListTile(
-              leading: Icon(icon),
-              title: Text(label),
-              selected: current == mode,
-              trailing: current == mode
-                  ? const Icon(Icons.check_rounded)
-                  : null,
-              onTap: () => Navigator.pop(dialog, mode),
-            ),
-        ],
-      ),
-    );
-    if (!mounted || selected == null || selected == _mode) return;
+  Future<void> _setAppearance(BuildContext context, ThemeMode selected) async {
+    if (selected == _mode) return;
     setState(() => _mode = selected);
     try {
       await _preferences.setString(_themeKey, selected.name);
@@ -110,7 +87,8 @@ class _MainAppState extends State<MainApp> {
       home: _Library(
         desktop: widget.desktop,
         autostart: widget.autostart,
-        onAppearance: _openAppearance,
+        themeMode: _mode ?? ThemeMode.system,
+        onAppearance: _setAppearance,
       ),
     );
   }
@@ -120,13 +98,15 @@ class _Library extends StatefulWidget {
   const _Library({
     required this.desktop,
     required this.autostart,
+    required this.themeMode,
     required this.onAppearance,
   });
 
   final bool desktop;
 
   final bool autostart;
-  final Future<void> Function(BuildContext) onAppearance;
+  final ThemeMode themeMode;
+  final Future<void> Function(BuildContext, ThemeMode) onAppearance;
 
   @override
   State<_Library> createState() => _LibraryState();
@@ -307,7 +287,8 @@ class _LibraryState extends State<_Library> {
             onStreamingChanged: onStreamingChanged,
           ),
       onSettings: _openSettings,
-      onAppearance: () => widget.onAppearance(context),
+      themeMode: widget.themeMode,
+      onAppearance: (mode) => widget.onAppearance(context, mode),
       onInstallUpdate: kReleaseMode ? _desktop?.installUpdate : null,
       hostStatus: _host,
       hostEnabled: () => _host?.running ?? false,

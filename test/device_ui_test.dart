@@ -209,16 +209,21 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final settings = find.text('默认串流设置');
-    await tester.tap(settings);
-    await tester.pump();
-    await tester.tap(settings);
-    await tester.pump();
+    Future<void> openSettings() async {
+      await tester.tap(find.byTooltip('设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('默认串流设置'));
+      await tester.pumpAndSettle();
+    }
+
+    await openSettings();
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('默认串流设置'), findsNothing);
     expect(opens, 1);
     loading.complete();
     await tester.pumpAndSettle();
-    await tester.tap(settings);
-    await tester.pumpAndSettle();
+    await openSettings();
     expect(opens, 2);
     await tester.pumpWidget(const SizedBox());
   });
@@ -234,7 +239,7 @@ void main() {
     );
     StreamSettings? saved;
     Future<void> tap(String text) async {
-      final item = find.text(text);
+      final item = find.text(text).last;
       await tester.ensureVisible(item);
       await tester.pumpAndSettle();
       await tester.tap(item);
@@ -254,11 +259,15 @@ void main() {
       await tester.ensureVisible(input);
       await tester.enterText(input, '18765');
       await tester.pumpAndSettle();
-      await tap('预设画质');
-      await tap('超清\n14M');
+      await tap('自定义码率');
+      await tap('超清  14 Mbps');
+      await tap('超清  14 Mbps');
       await tap('自定义码率');
       expect(tester.widget<TextFormField>(input).controller!.text, '18765');
-      if (usePreset) await tap('预设画质');
+      if (usePreset) {
+        await tap('自定义码率');
+        await tap('超清  14 Mbps');
+      }
       await tap('默认开启串流诊断浮窗');
       await tap('保存配置');
       expect(saved?.diagnostics, isTrue);
@@ -516,7 +525,9 @@ void main() {
     );
     await tester.tap(find.text('设置'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('720p'));
+    await tester.tap(find.textContaining('1920 × 1080'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('720p').last);
     await tester.pumpAndSettle();
     final audio = find.text('被控端静音运行');
     await tester.ensureVisible(audio);
