@@ -78,11 +78,39 @@ void main() {
     late Directory release;
     late File package;
 
-    // Standalone system utilities let the real helper exercise exec and its
-    // failure path without ever starting SM Remote or using the test executable.
-    Future<void> bundle(Directory dir, String utility, String version) async {
+    late File oldApp;
+    late File newApp;
+    late File failingApp;
+
+    // Ubuntu's multicall coreutils dispatch by argv[0] and cannot be renamed
+    // to sm_remote or an AppImage. Use real executables independent of the name.
+    setUpAll(() async {
+      final dir = await Directory.systemTemp.createTemp('sm-update-apps-');
+      addTearDown(() => dir.delete(recursive: true));
+      Future<File> compile(String name, String body) async {
+        final app = File('${dir.path}/$name');
+        final source = await File('${app.path}.c').writeAsString('''
+#include <stdio.h>
+#include <unistd.h>
+int main(void) { $body }
+''');
+        final result = await Process.run('cc', [source.path, '-o', app.path]);
+        expect(result.exitCode, 0, reason: '${result.stderr}');
+        return app;
+      }
+
+      oldApp = await compile('old', 'puts("old"); return 0;');
+      newApp = await compile(
+        'new',
+        'char cwd[4096]; if (!getcwd(cwd, sizeof cwd)) return 1; '
+            'puts(cwd); return 0;',
+      );
+      failingApp = await compile('failing', 'puts("failing"); return 1;');
+    });
+
+    Future<void> bundle(Directory dir, File app, String version) async {
       await dir.create();
-      await File('/bin/$utility').copy('${dir.path}/sm_remote');
+      await app.copy('${dir.path}/sm_remote');
       for (final path in const [
         'lib/libapp.so',
         'lib/libflutter_linux_gtk.so',
@@ -105,7 +133,7 @@ void main() {
       release = Directory('${sandbox.path}/bundle');
       package = File('${sandbox.path}/download/update.tar.gz');
       await package.parent.create();
-      await bundle(installed, 'true', 'old');
+      await bundle(installed, oldApp, 'old');
     });
     tearDown(() => sandbox.delete(recursive: true));
 
@@ -150,7 +178,7 @@ void main() {
     test(
       'replaces only bundle files and launches in the install folder',
       () async {
-        await bundle(release, 'pwd', 'new');
+        await bundle(release, newApp, 'new');
         final notes = File('${installed.path}/notes.txt');
         await notes.writeAsString('keep');
         final process = await run(
@@ -173,18 +201,19 @@ void main() {
     );
 
     test('restores all entries if launching the replacement fails', () async {
-      await bundle(release, 'false', 'new');
+      await bundle(release, failingApp, 'new');
       final process = await run(beforeRestart: () async {});
+      expect(await utf8.decoder.bind(process.stdout).join(), 'failing\nold\n');
       expect(await process.exitCode, isNot(0));
       expect(
         await File('${installed.path}/sm_remote').readAsBytes(),
-        await File('/bin/true').readAsBytes(),
+        await oldApp.readAsBytes(),
       );
       await checkVersion('old');
     });
 
     test('aborts and cleans up when the host cannot stop', () async {
-      await bundle(release, 'pwd', 'new');
+      await bundle(release, newApp, 'new');
       const failure = FileSystemException('host did not stop');
       await expectLater(
         run(beforeRestart: () async => throw failure),
@@ -194,7 +223,7 @@ void main() {
     });
 
     test('refuses an empty host helper before stopping the host', () async {
-      await bundle(release, 'pwd', 'new');
+      await bundle(release, newApp, 'new');
       await File('${release.path}/libexec/sunshine/sm-privacy')
           .writeAsString('');
       await expectLater(
@@ -205,7 +234,7 @@ void main() {
     });
 
     test('rejects an archive link before stopping the host', () async {
-      await bundle(release, 'pwd', 'new');
+      await bundle(release, newApp, 'new');
       await Link('${release.path}/data/link').create('../../outside');
       await expectLater(
         run(beforeRestart: () async => fail('unsafe archive')),
@@ -215,7 +244,7 @@ void main() {
     });
 
     test('preserves unrelated files inside a shared data folder', () async {
-      await bundle(release, 'pwd', 'new');
+      await bundle(release, newApp, 'new');
       final extra = File('${installed.path}/data/personal.txt');
       await extra.writeAsString('keep');
       await expectLater(
@@ -229,12 +258,11 @@ void main() {
     test(
       'updates a renamed AppImage without touching its mounted executable',
       () async {
-        final target = await File('/bin/true')
-            .copy('${sandbox.path}/SM 远程.AppImage');
+        final target = await oldApp.copy('${sandbox.path}/SM 远程.AppImage');
         final original = await target.readAsBytes();
         original.setAll(8, [65, 73, 2]);
         await target.writeAsBytes(original);
-        final replacement = await File('/bin/pwd').readAsBytes();
+        final replacement = await newApp.readAsBytes();
         replacement.setAll(8, [65, 73, 2]);
         await package.writeAsBytes(replacement);
         final process = await run(
@@ -252,13 +280,16 @@ void main() {
         );
         expect(cwd.trim(), sandbox.path);
         expect(await target.readAsBytes(), replacement);
+        expect(
+          await File('${installed.path}/sm_remote').readAsBytes(),
+          await oldApp.readAsBytes(),
+        );
         await checkVersion('old');
       },
     );
 
     test('rejects normal executables and AppImage aliases', () async {
-      final target = await File('/bin/true')
-          .copy('${sandbox.path}/SM.AppImage');
+      final target = await oldApp.copy('${sandbox.path}/SM.AppImage');
       final bytes = await target.readAsBytes();
       bytes.setAll(8, [65, 73, 2]);
       await package.writeAsBytes(bytes);
