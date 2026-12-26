@@ -1,8 +1,7 @@
 #!/bin/sh
 set -eu
-runtime_arch="${SM_MAC_ARCH:-universal}"
-stage="$PROJECT_DIR/../build/desktop-runtime/macos-$runtime_arch"
-host_stage="$PROJECT_DIR/../build/host-runtime/macos-$runtime_arch"
+stage="$PROJECT_DIR/../build/desktop-runtime/macos-arm64"
+host_stage="$PROJECT_DIR/../build/host-runtime/macos-arm64"
 bundle="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH"
 if [ ! -x "$stage/Moonlight.app/Contents/MacOS/Moonlight" ] || [ ! -f "$stage/licenses/MoonlightSrc-6.2.0.tar.gz" ]; then
     echo 'error: Run python3 tools/desktop_stage.py before building for macOS.' >&2
@@ -22,19 +21,12 @@ rm -rf "$bundle/Helpers/Moonlight.app" "$bundle/Resources/DesktopSessionLicenses
 
 rm -rf "$bundle/Helpers/Sunshine-x64.app" "$bundle/Helpers/Sunshine-arm64.app" \
     "$bundle/Resources/HostRuntimeLicenses"
-if [ "$runtime_arch" = universal ]; then
-    set -- x64 arm64
-else
-    set -- "$runtime_arch"
+if [ ! -x "$host_stage/Sunshine-arm64.app/Contents/MacOS/Sunshine" ]; then
+    echo 'error: Missing Sunshine-arm64.app. Run python3 tools/host_stage.py before building for macOS.' >&2
+    exit 1
 fi
-for arch in "$@"; do
-    if [ ! -x "$host_stage/Sunshine-$arch.app/Contents/MacOS/Sunshine" ]; then
-        echo "error: Missing Sunshine-$arch.app. Run python3 tools/host_stage.py before building for macOS." >&2
-        exit 1
-    fi
-    /usr/bin/ditto "$host_stage/Sunshine-$arch.app" "$bundle/Helpers/Sunshine-$arch.app"
-    /usr/bin/codesign --verify --deep --strict "$bundle/Helpers/Sunshine-$arch.app"
-done
+/usr/bin/ditto "$host_stage/Sunshine-arm64.app" "$bundle/Helpers/Sunshine-arm64.app"
+/usr/bin/codesign --verify --deep --strict "$bundle/Helpers/Sunshine-arm64.app"
 /usr/bin/ditto "$host_stage/licenses" "$bundle/Resources/HostRuntimeLicenses"
 identity="${EXPANDED_CODE_SIGN_IDENTITY:--}"
 for helper in sm-host-supervisor sm-privacy; do

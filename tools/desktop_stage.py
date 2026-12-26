@@ -11,7 +11,7 @@ Windows: use the target VS 2022+ Native Tools prompt, with matching MSVC Qt
 6.12 bin (qmake, windeployqt) on PATH. For cross-ARM64, use Qt's target
 qmake.bat and put the host windeployqt on PATH. Install the MSVC CRT redist.
 
-Outputs build/desktop-runtime/<platform>-<arch>. macOS defaults to universal.
+Outputs build/desktop-runtime/<platform>-<arch>. macOS targets ARM64 only.
 Builds never download at app runtime. Re-run after flutter clean.
 """
 import argparse
@@ -199,8 +199,7 @@ def build_mac(src, obj, out, qmake, args):
     deps = src / 'libs/mac'
     deps.mkdir(parents=True)
     run('/usr/bin/ditto', '-x', '-k', fetch('macOS-universal.zip', args), deps, cwd=src)
-    archs = {'x64': ('x86_64',), 'arm64': ('arm64',), 'universal': ('x86_64', 'arm64')}[args.arch]
-    run(qmake, src / 'moonlight-qt.pro', 'QMAKE_APPLE_DEVICE_ARCHS=' + ' '.join(archs), cwd=obj)
+    run(qmake, src / 'moonlight-qt.pro', 'QMAKE_APPLE_DEVICE_ARCHS=arm64', cwd=obj)
     run('make', '-j' + str(args.jobs), 'release', cwd=obj)
     built = obj / 'app/Moonlight.app'
     run('/usr/libexec/PlistBuddy', '-c', 'Set :CFBundleIdentifier dev.smremote.DesktopSession', built / 'Contents/Info.plist', cwd=obj)
@@ -212,9 +211,8 @@ def build_mac(src, obj, out, qmake, args):
         shutil.rmtree(dsym, ignore_errors=True)
     # Qt and the prebuilt dependencies ship universal libraries. Thin before signing.
     app = out / 'Moonlight.app'
-    thin = ('--arch', archs[0]) if len(archs) == 1 else ()
-    run('/usr/bin/ditto', *thin, built, app, cwd=obj)
-    run('lipo', app / 'Contents/MacOS/Moonlight', '-verify_arch', *archs, cwd=obj)
+    run('/usr/bin/ditto', '--arch', 'arm64', built, app, cwd=obj)
+    run('lipo', app / 'Contents/MacOS/Moonlight', '-verify_arch', 'arm64', cwd=obj)
     identity = os.environ.get('SM_MAC_SIGN_IDENTITY') or os.environ.get('NN_MAC_SIGN_IDENTITY')
     if identity:
         run('codesign', '--force', '--deep', '--options', 'runtime', '--timestamp', '--sign', identity, app, cwd=obj)
@@ -297,7 +295,7 @@ def main():
     parser.add_argument('--offline', action='store_true', help='require verified artifacts in --cache')
     parser.add_argument('--jobs', type=int, default=min(os.cpu_count() or 2, 8))
     parser.add_argument('--qmake', help='path to target Qt qmake')
-    parser.add_argument('--arch', choices=['x64', 'arm64'], help='Windows target or single macOS architecture')
+    parser.add_argument('--arch', choices=['x64', 'arm64'], help='Target architecture (macOS: arm64 only)')
     args = parser.parse_args()
     system = platform.system()
     machine = platform.machine().lower()
@@ -307,8 +305,9 @@ def main():
     if system == 'Linux' and args.arch and args.arch != native_arch:
         parser.error('Use a native Linux builder.')
     if system == 'Darwin':
-        args.arch = args.arch or 'universal'
-        key = f'macos-{args.arch}'
+        if args.arch == 'x64':
+            parser.error('macOS only supports arm64')
+        key = 'macos-arm64'
     else:
         args.arch = args.arch or native_arch
         key = f'{system.lower()}-{args.arch}'

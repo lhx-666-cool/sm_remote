@@ -91,7 +91,6 @@ void main() {
       Abi.linuxArm64: 'sm_remote-linux-arm64.tar.gz',
       Abi.windowsX64: 'sm_remote-windows-x64.zip',
       Abi.macosArm64: 'sm_remote-macos-arm64.dmg',
-      Abi.macosX64: 'sm_remote-macos-x64.dmg',
     };
     for (final MapEntry(:key, :value) in names.entries) {
       expect(updateAssetName(key, appImage: false), value);
@@ -104,6 +103,7 @@ void main() {
       updateAssetName(Abi.linuxArm64, appImage: true),
       'sm_remote-linux-arm64.AppImage',
     );
+    expect(updateAssetName(Abi.macosX64, appImage: false), isNull);
     expect(updateAssetName(Abi.windowsArm64, appImage: false), isNull);
     expect(updateAssetName(Abi.androidIA32, appImage: false), isNull);
   });

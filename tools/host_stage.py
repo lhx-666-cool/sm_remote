@@ -3,7 +3,7 @@
 
 Linux stages a native AppImage without FUSE. Windows stages the lite ZIP (use
 an x64 or ARM64 Visual Studio Native Tools prompt matching the target). macOS
-stages both signed apps unless --arch selects one. Run this once before
+stages the signed ARM64 app only. Run this once before
 `flutter build linux`, `windows` or `macos` on the target OS.
 """
 
@@ -134,24 +134,20 @@ def stage_windows(package, work, stage, arch):
         f'/Fe:{stage / "sm-privacy.exe"}', 'user32.lib', 'gdi32.lib', cwd=work)
 
 
-def stage_mac(packages, work, stage):
-    arch_flags = []
-    for arch, package in packages.items():
-        arch_flags.extend(('-arch', 'x86_64' if arch == 'x64' else arch))
-        mount = work / 'mount'
-        mount.mkdir()
-        run('hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', mount, package, cwd=work)
-        dest = stage / f'Sunshine-{arch}.app'
-        try:
-            run('/usr/bin/ditto', mount / 'Sunshine.app', dest, cwd=work)
-        finally:
-            run('hdiutil', 'detach', mount, cwd=work)
-            mount.rmdir()
-        run('/usr/bin/codesign', '--verify', '--deep', '--strict', dest, cwd=work)
-    run('xcrun', 'clang', *arch_flags, '-mmacosx-version-min=11.0',
+def stage_mac(package, work, stage):
+    mount = work / 'mount'
+    mount.mkdir()
+    run('hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', mount, package, cwd=work)
+    dest = stage / 'Sunshine-arm64.app'
+    try:
+        run('/usr/bin/ditto', mount / 'Sunshine.app', dest, cwd=work)
+    finally:
+        run('hdiutil', 'detach', mount, cwd=work)
+    run('/usr/bin/codesign', '--verify', '--deep', '--strict', dest, cwd=work)
+    run('xcrun', 'clang', '-arch', 'arm64', '-mmacosx-version-min=11.0',
         '-std=c99', '-O2', '-Wall', '-Wextra', SUPPORT / 'supervise_posix.c',
         '-o', stage / 'sm-host-supervisor', cwd=work)
-    run('xcrun', 'clang', *arch_flags, '-mmacosx-version-min=11.0',
+    run('xcrun', 'clang', '-arch', 'arm64', '-mmacosx-version-min=11.0',
         '-std=c99', '-O2', '-Wall', '-Wextra', SUPPORT / 'privacy_mac.c',
         '-framework', 'CoreGraphics', '-o', stage / 'sm-privacy', cwd=work)
 
@@ -171,7 +167,7 @@ def stage_notices(args, licenses):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--cache', type=Path, default=BUILD / 'host-downloads')
-    parser.add_argument('--arch', choices=('x64', 'arm64'), help='Windows target or single macOS architecture')
+    parser.add_argument('--arch', choices=('x64', 'arm64'), help='Target architecture (macOS: arm64 only)')
     parser.add_argument('--offline', action='store_true', help='use only verified downloads already in the cache')
     args = parser.parse_args()
     system = platform.system()
@@ -181,13 +177,13 @@ def main():
     if args.arch and system == 'Linux':
         parser.error('Linux uses the native target')
     if system == 'Darwin':
-        key = 'macos-' + (args.arch or 'universal')
-        archs = (args.arch,) if args.arch else ('x64', 'arm64')
-        packages = {cpu: fetch_asset(args, f'macos-{cpu}') for cpu in archs}
+        if args.arch == 'x64':
+            parser.error('macOS only supports arm64')
+        key = 'macos-arm64'
     else:
         arch = args.arch or native
         key = f'{system.lower()}-{arch}'
-        package = fetch_asset(args, key)
+    package = fetch_asset(args, key)
 
     root = BUILD / 'host-runtime'
     root.mkdir(parents=True, exist_ok=True)
@@ -202,7 +198,7 @@ def main():
         elif system == 'Windows':
             stage_windows(package, work, stage, arch)
         else:
-            stage_mac(packages, work, stage)
+            stage_mac(package, work, stage)
         target = root / key
         previous = work / 'previous'
         if target.exists():

@@ -220,23 +220,14 @@ jobs:
           if-no-files-found: error
 
   macos:
-    name: Build macOS (${{ matrix.arch }} Release)
-    runs-on: ${{ matrix.runner }}
+    name: Build macOS (arm64 Release)
+    runs-on: macos-26
     if: startsWith(github.ref, 'refs/tags/v')
     env:
-      # Public certificate fingerprint shared by both architectures and all releases.
+      # Public certificate fingerprint shared by all releases.
       # Leave empty only for publishers using a Developer ID Application identity.
       MACOS_SELF_SIGN_IDENTITY: '701502B0F2FD69D835477A3302D38309E07AD2F9'
       SIGN_MACOS: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 != '' && secrets.MACOS_CERTIFICATE_PASSWORD != '' }}
-    strategy:
-      matrix:
-        include:
-          - arch: x64
-            apple_arch: x86_64
-            runner: macos-26-intel
-          - arch: arm64
-            apple_arch: arm64
-            runner: macos-26
     steps:
       - uses: actions/checkout@v4
 
@@ -262,10 +253,10 @@ jobs:
           cache: true
 
       - name: Stage Moonlight Qt runtime
-        run: python3 -u tools/desktop_stage.py --arch ${{ matrix.arch }}
+        run: python3 -u tools/desktop_stage.py --arch arm64
 
       - name: Stage Sunshine runtime
-        run: python3 -u tools/host_stage.py --arch ${{ matrix.arch }}
+        run: python3 -u tools/host_stage.py --arch arm64
 
       - run: flutter pub get
       - name: Test update signing checks with macOS codesign
@@ -280,8 +271,7 @@ jobs:
 
       - name: Build macOS app
         env:
-          FLUTTER_XCODE_ARCHS: ${{ matrix.apple_arch }}
-          FLUTTER_XCODE_SM_MAC_ARCH: ${{ matrix.arch }}
+          FLUTTER_XCODE_ARCHS: arm64
           IDENTITIES: ${{ steps.signing.outputs.identities }}
         run: |
           if [[ -z "$MACOS_SELF_SIGN_IDENTITY" ]]; then
@@ -299,26 +289,20 @@ jobs:
             export FLUTTER_XCODE_OTHER_CODE_SIGN_FLAGS=--timestamp
           fi
           flutter build macos --release
-          app=build/macos/Build/Products/Release/sm_remote.app
-          if [[ -n "$MACOS_SELF_SIGN_IDENTITY" ]]; then
-            # A fresh runner may not list a self-signed identity as valid until
-            # it is trusted for code signing. Verify the pin before granting trust.
-            cert="$RUNNER_TEMP/sm-remote.cer"
-            security find-certificate -c 'SM Remote Code Signing' -p signing_temp.keychain |
-              openssl x509 -outform DER -out "$cert"
-            identity=$(openssl x509 -inform DER -in "$cert" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':')
-            if [[ "$identity" != "$MACOS_SELF_SIGN_IDENTITY" ]]; then
-              echo '::error::The macOS certificate does not match the pinned release identity.'
-              exit 1
-            fi
-            sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$cert"
-            trap 'sudo security remove-trusted-cert -d "$cert"' EXIT
-            bash tools/desktop/sign-macos.sh "$app" "$identity"
-          else
+          if [[ -z "$MACOS_SELF_SIGN_IDENTITY" ]]; then
+            app=build/macos/Build/Products/Release/sm_remote.app
             requirement="anchor apple generic and certificate leaf[subject.OU] = \"$FLUTTER_XCODE_DEVELOPMENT_TEAM\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
             codesign --verify -R="identifier \"dev.smremote.smRemote\" and $requirement" "$app"
             codesign --verify -R="$requirement" "$app/Contents/Helpers/sm-host-supervisor"
           fi
+
+      - name: Sign macOS app with the pinned certificate
+        if: env.MACOS_SELF_SIGN_IDENTITY != ''
+        timeout-minutes: 5
+        run: |
+          # Use the imported identity directly. Editing system trust settings can
+          # block on an interactive authorization prompt on a hosted runner.
+          bash tools/desktop/sign-macos.sh build/macos/Build/Products/Release/sm_remote.app "$MACOS_SELF_SIGN_IDENTITY"
 
       - name: Verify macOS app and package DMG
         run: |
@@ -326,11 +310,11 @@ jobs:
           for binary in MacOS/sm_remote Frameworks/App.framework/App \
               Frameworks/FlutterMacOS.framework/FlutterMacOS \
               Helpers/Moonlight.app/Contents/MacOS/Moonlight \
-              Helpers/Sunshine-${{ matrix.arch }}.app/Contents/MacOS/Sunshine \
+              Helpers/Sunshine-arm64.app/Contents/MacOS/Sunshine \
               Helpers/sm-host-supervisor Helpers/sm-privacy; do
             actual=$(lipo -archs "$app/Contents/$binary" | xargs)
-            if [[ "$actual" != "${{ matrix.apple_arch }}" ]]; then
-              echo "::error::$binary: expected ${{ matrix.apple_arch }}, got $actual"
+            if [[ "$actual" != arm64 ]]; then
+              echo "::error::$binary: expected arm64, got $actual"
               exit 1
             fi
           done
@@ -339,15 +323,15 @@ jobs:
           mkdir "$RUNNER_TEMP/dmg"
           mv "$app" "$RUNNER_TEMP/dmg/"
           ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
-          dmg=sm_remote-macos-${{ matrix.arch }}.dmg
+          dmg=sm_remote-macos-arm64.dmg
           hdiutil create -volname 'SM Remote' -srcfolder "$RUNNER_TEMP/dmg" -format UDZO "$dmg"
           hdiutil verify "$dmg"
 
       - name: Upload macOS DMG
         uses: actions/upload-artifact@v4
         with:
-          name: sm_remote-macos-${{ matrix.arch }}
-          path: sm_remote-macos-${{ matrix.arch }}.dmg
+          name: sm_remote-macos-arm64
+          path: sm_remote-macos-arm64.dmg
           if-no-files-found: error
 
   release:

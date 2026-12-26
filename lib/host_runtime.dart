@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'dart:math';
 
@@ -505,9 +504,8 @@ class _HostBundle {
     }
     if (Platform.isMacOS) {
       final helpers = _directory(parent, '../Helpers');
-      final arch = Abi.current() == Abi.macosArm64 ? 'arm64' : 'x64';
       return _HostBundle(helpers, _file(helpers, 'sm-host-supervisor'),
-          _file(helpers, 'Sunshine-$arch.app/Contents/MacOS/Sunshine'));
+          _file(helpers, 'Sunshine-arm64.app/Contents/MacOS/Sunshine'));
     }
     throw UnsupportedError('此平台不支持远程主机');
   }

@@ -38,7 +38,6 @@ String? updateAssetName(Abi abi, {required bool appImage}) {
     Abi.linuxX64 => 'sm_remote-linux-x64.$linuxFormat',
     Abi.linuxArm64 => 'sm_remote-linux-arm64.$linuxFormat',
     Abi.windowsX64 => 'sm_remote-windows-x64.zip',
-    Abi.macosX64 => 'sm_remote-macos-x64.dmg',
     Abi.macosArm64 => 'sm_remote-macos-arm64.dmg',
     _ => null,
   };
