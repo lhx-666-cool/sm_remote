@@ -26,10 +26,6 @@ class StreamSettingsDialog extends StatefulWidget {
 }
 
 class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
-  static const _accent = AppColors.accent;
-  static const _surface = AppColors.softSurface;
-  static const _ink = AppColors.ink;
-
   final _form = GlobalKey<FormState>();
   late final _bitrateInput = TextEditingController(
     text: '${widget.initial.bitrate}',
@@ -127,6 +123,7 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
   @override
   Widget build(BuildContext context) {
     final isAndroid = Theme.of(context).platform == TargetPlatform.android;
+    final colors = context.colors;
     return PopScope(
       canPop: !_saving,
       child: SettingsDialog(
@@ -154,8 +151,8 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
                   widget.deviceName ?? '设备',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: _accent,
+                  style: TextStyle(
+                    color: colors.primary,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -165,7 +162,7 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
                           ? '当前使用独立配置，下次连接生效。'
                           : '当前跟随全局设置，保存后仅对此设备生效。')
                     : '适用于所有未单独配置的设备。',
-                style: AppStyles.caption,
+                style: context.caption,
               ),
               const SizedBox(height: 18),
               _label('串流分辨率'),
@@ -220,7 +217,7 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
                 Container(
                   padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
                   decoration: BoxDecoration(
-                    color: _surface,
+                    color: colors.surfaceContainerLow,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Column(
@@ -229,11 +226,11 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Flexible(
+                          Flexible(
                             child: Text(
                               '目标码率',
                               style: TextStyle(
-                                color: _ink,
+                                color: colors.onSurface,
                                 fontSize: 13,
                                 fontWeight: FontWeight.w500,
                               ),
@@ -241,8 +238,8 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
                           ),
                           Text(
                             '${(_bitrate / 1000).toStringAsFixed(1)} Mbps',
-                            style: const TextStyle(
-                              color: _accent,
+                            style: TextStyle(
+                              color: colors.primary,
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
                             ),
@@ -254,7 +251,7 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
                         min: 1000,
                         max: 150000,
                         divisions: 149,
-                        activeColor: _accent,
+                        activeColor: colors.primary,
                         onChanged: _saving
                             ? null
                             : (v) => setState(() {
@@ -266,10 +263,10 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
                         controller: _bitrateInput,
                         enabled: !_saving,
                         keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: '精确码率（kbps，1000–150000）',
                           isDense: true,
-                          fillColor: AppColors.surface,
+                          fillColor: colors.surface,
                         ),
                         onChanged: (raw) {
                           final parsed = int.tryParse(raw.trim());
@@ -339,7 +336,7 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
               const Divider(height: 36),
               _label('声音与会话工具'),
               Material(
-                color: _surface,
+                color: colors.surfaceContainerLow,
                 borderRadius: BorderRadius.circular(14),
                 clipBehavior: Clip.antiAlias,
                 child: Column(
@@ -433,8 +430,8 @@ class _StreamSettingsDialogState extends State<StreamSettingsDialog> {
     padding: const EdgeInsets.only(bottom: 7),
     child: Text(
       text,
-      style: const TextStyle(
-        color: _ink,
+      style: TextStyle(
+        color: context.colors.onSurface,
         fontSize: 14,
         fontWeight: FontWeight.w600,
       ),

@@ -23,6 +23,8 @@ class DeviceHome extends StatefulWidget {
     this.onHost,
     this.hostStatus,
     this.onSettings,
+    this.onAppearance,
+    this.onInstallUpdate,
     this.hostEnabled,
     super.key,
   });
@@ -43,6 +45,8 @@ class DeviceHome extends StatefulWidget {
   final Listenable? hostStatus;
   final bool Function()? hostEnabled;
   final FutureOr<void> Function()? onSettings;
+  final FutureOr<void> Function()? onAppearance;
+  final DesktopInstaller? onInstallUpdate;
 
   @override
   State<DeviceHome> createState() => _DeviceHomeState();
@@ -448,99 +452,114 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
   }
 
   @override
-  Widget build(BuildContext context) => AnnotatedRegion<SystemUiOverlayStyle>(
-    value: const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarBrightness: Brightness.light,
-      statusBarIconBrightness: Brightness.dark,
-      systemNavigationBarColor: AppColors.surface,
-      systemNavigationBarIconBrightness: Brightness.dark,
-      systemNavigationBarContrastEnforced: false,
-    ),
-    child: Scaffold(
-      backgroundColor: AppColors.background,
-      body: SafeArea(
-        bottom: false,
-        child: LayoutBuilder(
-          builder: (context, box) {
-            final wide =
-                box.maxWidth >= 820 &&
-                box.maxWidth >= MediaQuery.textScalerOf(context).scale(14) * 45;
-            final selected = widget.devices
-                .where((d) => d.targetKey == _selected)
-                .firstOrNull;
-            final shown =
-                selected ?? (wide ? widget.devices.firstOrNull : null);
-            final detailOnly = !wide && selected != null;
-            return PopScope<Object?>(
-              canPop: _action == null && !detailOnly,
-              onPopInvokedWithResult: (didPop, _) {
-                if (!didPop && detailOnly) _back();
-              },
-              child: Column(
-                children: [
-                  if (wide) _navigation(horizontal: true),
-                  Expanded(
-                    child: SafeArea(
-                      top: false,
-                      bottom: wide || detailOnly,
-                      child: Center(
-                        child: ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxWidth: wide ? 1320 : 640,
-                          ),
-                          child: widget.devices.isEmpty
-                              ? _Welcome(
-                                  onAdd: _action == null ? _add : null,
-                                  wide: wide,
-                                )
-                              : wide
-                              ? Row(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    SizedBox(
-                                      width: (box.maxWidth * .34).clamp(
-                                        328.0,
-                                        416.0,
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final icons = colors.brightness == Brightness.dark
+        ? Brightness.light
+        : Brightness.dark;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarBrightness: colors.brightness,
+        statusBarIconBrightness: icons,
+        systemNavigationBarColor: colors.surface,
+        systemNavigationBarIconBrightness: icons,
+        systemNavigationBarContrastEnforced: false,
+      ),
+      child: Scaffold(
+        body: SafeArea(
+          bottom: false,
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final width = box.maxWidth.clamp(0.0, 1320.0);
+              final wide =
+                  width >= 820 &&
+                  width >= MediaQuery.textScalerOf(context).scale(14) * 50;
+              final selected = widget.devices
+                  .where((d) => d.targetKey == _selected)
+                  .firstOrNull;
+              final shown =
+                  selected ?? (wide ? widget.devices.firstOrNull : null);
+              final detailOnly = !wide && selected != null;
+              return PopScope<Object?>(
+                canPop: _action == null && !detailOnly,
+                onPopInvokedWithResult: (didPop, _) {
+                  if (!didPop && detailOnly) _back();
+                },
+                child: Column(
+                  children: [
+                    if (wide) _navigation(horizontal: true),
+                    Expanded(
+                      child: SafeArea(
+                        top: false,
+                        bottom: wide || detailOnly,
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: wide ? 1320 : 640,
+                            ),
+                            child: widget.devices.isEmpty
+                                ? _Welcome(
+                                    onAdd: _action == null ? _add : null,
+                                    wide: wide,
+                                  )
+                                : wide
+                                ? Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      SizedBox(
+                                        width: (box.maxWidth * .34).clamp(
+                                          328.0,
+                                          416.0,
+                                        ),
+                                        child: _list(shown!.targetKey),
                                       ),
-                                      child: _list(shown!.targetKey),
-                                    ),
-                                    const VerticalDivider(
-                                      width: 1,
-                                      color: AppColors.line,
-                                    ),
-                                    Expanded(child: _detail(shown, true)),
-                                  ],
-                                )
-                              : selected != null
-                              ? _detail(selected, false)
-                              : _list(null),
+                                      const VerticalDivider(width: 1),
+                                      Expanded(child: _detail(shown, true)),
+                                    ],
+                                  )
+                                : selected != null
+                                ? _detail(selected, false)
+                                : _list(null),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  if (!wide && !detailOnly) _navigation(horizontal: false),
-                ],
-              ),
-            );
-          },
+                    if (!wide && !detailOnly) _navigation(horizontal: false),
+                  ],
+                ),
+              );
+            },
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _navigation({required bool horizontal}) {
+    final colors = context.colors;
+    final border = BorderSide(color: colors.outlineVariant);
     Widget item(Widget child) => horizontal ? child : Expanded(child: child);
+    Widget setting(
+      IconData icon,
+      String label,
+      FutureOr<void> Function() open,
+    ) => item(
+      IconCell(
+        icon: icon,
+        label: label,
+        horizontal: horizontal,
+        onTap: _action == null
+            ? () => _runModalAction(_Action.settings, open)
+            : null,
+      ),
+    );
     return Material(
-      color: AppColors.surface,
+      color: colors.surface,
       shape: Border(
-        bottom: horizontal
-            ? const BorderSide(color: AppColors.line)
-            : BorderSide.none,
-        top: horizontal
-            ? BorderSide.none
-            : const BorderSide(color: AppColors.line),
+        bottom: horizontal ? border : BorderSide.none,
+        top: horizontal ? BorderSide.none : border,
       ),
       child: SafeArea(
         top: false,
@@ -569,19 +588,13 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
                   if (widget.onHost != null) item(_hostDestination(horizontal)),
                   if (horizontal) const Spacer(),
                   if (widget.onSettings case final openSettings?)
-                    item(
-                      IconCell(
-                        icon: Icons.tune_rounded,
-                        label: horizontal ? '默认串流设置' : '串流设置',
-                        horizontal: horizontal,
-                        onTap: _action == null
-                            ? () => _runModalAction(
-                                _Action.settings,
-                                openSettings,
-                              )
-                            : null,
-                      ),
+                    setting(
+                      Icons.tune_rounded,
+                      horizontal ? '默认串流设置' : '串流设置',
+                      openSettings,
                     ),
+                  if (widget.onAppearance case final openAppearance?)
+                    setting(Icons.brightness_6_outlined, '外观', openAppearance),
                   item(
                     IconCell(
                       icon: Icons.help_outline_rounded,
@@ -634,11 +647,11 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
             const _ConnectionSteps(),
             const Divider(height: 32),
             if (widget.onHost == null) ...[
-              const Text('触屏操作', style: AppStyles.sectionHeading),
+              Text('触屏操作', style: dialog.sectionHeading),
               const SizedBox(height: 8),
               const Text('双指捏合缩放画面，三指轻点开关键盘。触控板模式下，单指滑动移动指针，双指轻点相当于右键。'),
             ] else ...[
-              const Text('桌面端快捷键', style: AppStyles.sectionHeading),
+              Text('桌面端快捷键', style: dialog.sectionHeading),
               const SizedBox(height: 8),
               const Text('按住 Ctrl + Alt + Shift，再按以下按键：'),
               const SizedBox(height: 6),
@@ -649,7 +662,8 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
       ),
       actions: [
         TextButton.icon(
-          onPressed: () => showUpdateDialog(dialog),
+          onPressed: () =>
+              showUpdateDialog(dialog, installDesktop: widget.onInstallUpdate),
           icon: const Icon(Icons.system_update_alt_rounded),
           label: const Text('检查更新'),
         ),
@@ -662,6 +676,7 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
   );
 
   Widget _list(String? highlighted) {
+    final colors = context.colors;
     final devices = widget.devices;
     final groups = <DeviceHealth, List<Device>>{};
     for (final device in devices) {
@@ -696,8 +711,8 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
                 children: [
                   Text(
                     '${health.label}设备 ${group.length}',
-                    style: const TextStyle(
-                      color: AppColors.muted,
+                    style: TextStyle(
+                      color: colors.muted,
                       fontSize: 13,
                       fontWeight: FontWeight.w500,
                     ),
@@ -708,7 +723,7 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
                         ? Icons.keyboard_arrow_down_rounded
                         : Icons.keyboard_arrow_up_rounded,
                     size: 18,
-                    color: AppColors.muted,
+                    color: colors.muted,
                   ),
                 ],
               ),
@@ -744,11 +759,7 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
             children: [
               Expanded(
                 child: wide
-                    ? const Text(
-                        '可控设备',
-                        style: AppStyles.pageHeading,
-                        maxLines: 2,
-                      )
+                    ? Text('可控设备', style: context.pageHeading, maxLines: 2)
                     : Align(
                         alignment: Alignment.centerLeft,
                         child: LayoutBuilder(
@@ -817,9 +828,9 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
       const PopupMenuItem(value: _DetailCommand.refresh, child: Text('重新检测状态')),
       const PopupMenuItem(value: _DetailCommand.wake, child: Text('网络唤醒（WoL）')),
       const PopupMenuDivider(),
-      const PopupMenuItem(
+      PopupMenuItem(
         value: _DetailCommand.remove,
-        child: Text('移除设备', style: TextStyle(color: AppColors.danger)),
+        child: Text('移除设备', style: TextStyle(color: context.colors.error)),
       ),
     ],
     icon: const CircleAvatar(
@@ -839,9 +850,11 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
     final checking = _pending.containsKey(device.targetKey);
     final online = health == DeviceHealth.online;
     final wake = !online && device.macAddress != null;
+    final colors = context.colors;
+    final dark = colors.brightness == Brightness.dark;
     return Material(
-      color: AppColors.surface,
-      shape: AppStyles.panel,
+      color: colors.surface,
+      shape: context.panel,
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
@@ -972,9 +985,15 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
                         children: [
                           FilledButton.icon(
                             style: FilledButton.styleFrom(
-                              backgroundColor: Colors.white,
-                              foregroundColor: AppColors.accent,
-                              disabledForegroundColor: AppColors.ink,
+                              backgroundColor: dark
+                                  ? colors.primary
+                                  : colors.surface,
+                              foregroundColor: dark
+                                  ? colors.onPrimary
+                                  : colors.primary,
+                              disabledForegroundColor: dark
+                                  ? colors.onPrimary
+                                  : colors.onSurface,
                               disabledBackgroundColor: Colors.white70,
                               minimumSize: const Size(0, 46),
                               padding: EdgeInsets.symmetric(
@@ -1096,6 +1115,8 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
     final probe = _probes[device.targetKey];
     final streaming = _action == _Action.streaming;
     final busy = _action != null;
+    final colors = context.colors;
+    final panel = context.panel;
     return ListView(
       primary: false,
       key: PageStorageKey<String>('detail-${device.targetKey}'),
@@ -1113,13 +1134,13 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
             child: Semantics(
               liveRegion: true,
               child: Material(
-                color: AppColors.dangerBg,
+                color: colors.errorContainer,
                 borderRadius: AppRadii.card,
                 child: Padding(
                   padding: const EdgeInsets.all(15),
                   child: SelectableText(
                     _error!,
-                    style: const TextStyle(color: AppColors.dangerText),
+                    style: TextStyle(color: colors.onErrorContainer),
                   ),
                 ),
               ),
@@ -1128,9 +1149,7 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
         const SizedBox(height: 20),
         Row(
           children: [
-            const Expanded(
-              child: Text('快速启动', style: AppStyles.sectionHeading),
-            ),
+            Expanded(child: Text('快速启动', style: context.sectionHeading)),
             if (widget.onUpdate != null && device.quickApps.isNotEmpty)
               TextButton.icon(
                 onPressed: busy ? null : () => _addQuickApp(device),
@@ -1142,22 +1161,22 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
         const SizedBox(height: 10),
         if (device.quickApps.isEmpty)
           Material(
-            shape: AppStyles.panel,
-            color: AppColors.surface,
+            shape: panel,
+            color: colors.surface,
             child: ListTile(
-              shape: AppStyles.panel,
+              shape: panel,
               onTap: busy || widget.onUpdate == null
                   ? null
                   : () => _addQuickApp(device),
-              leading: const CircleAvatar(
-                backgroundColor: AppColors.accentSoft,
-                child: Icon(Icons.add_rounded, color: AppColors.accent),
+              leading: CircleAvatar(
+                backgroundColor: colors.primaryContainer,
+                child: Icon(Icons.add_rounded, color: colors.primary),
               ),
               title: const Text(
                 '添加应用',
                 style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
               ),
-              subtitle: const Text('一键打开远程电脑上的应用', style: AppStyles.caption),
+              subtitle: Text('一键打开远程电脑上的应用', style: context.caption),
               trailing: const Icon(Icons.chevron_right_rounded, size: 20),
             ),
           )
@@ -1190,11 +1209,11 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
             },
           ),
         const SizedBox(height: 24),
-        const Text('设备信息', style: AppStyles.sectionHeading),
+        Text('设备信息', style: context.sectionHeading),
         const SizedBox(height: 10),
         Material(
-          color: AppColors.surface,
-          shape: AppStyles.panel,
+          color: colors.surface,
+          shape: panel,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             child: Column(
@@ -1205,13 +1224,13 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
                   value: device.displayAddress,
                   onCopy: () => _copyText(device.displayAddress, '主机地址已复制'),
                 ),
-                const Divider(height: 1, color: AppColors.line),
+                const Divider(height: 1),
                 InfoRow(
                   icon: deviceOsIcon(device.os),
                   label: '系统类型',
                   value: device.os.label,
                 ),
-                const Divider(height: 1, color: AppColors.line),
+                const Divider(height: 1),
                 InfoRow(
                   icon: Icons.tune_rounded,
                   label: '串流配置',
@@ -1220,7 +1239,7 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
                       : '跟随全局设置',
                 ),
                 if (streaming || probe != null) ...[
-                  const Divider(height: 1, color: AppColors.line),
+                  const Divider(height: 1),
                   InfoRow(
                     icon: Icons.sensors_rounded,
                     label: '主机状态',
@@ -1230,14 +1249,14 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
                   ),
                 ],
                 if (device.lastConnectedAt case final int connectedAt) ...[
-                  const Divider(height: 1, color: AppColors.line),
+                  const Divider(height: 1),
                   InfoRow(
                     icon: Icons.history_rounded,
                     label: '上次连接',
                     value: _formatLastConnected(connectedAt),
                   ),
                 ],
-                const Divider(height: 1, color: AppColors.line),
+                const Divider(height: 1),
                 InfoRow(
                   icon: Icons.memory_rounded,
                   label: 'MAC 地址',
@@ -1257,11 +1276,7 @@ class _DeviceHomeState extends State<DeviceHome> with WidgetsBindingObserver {
               device.macAddress != null
                   ? '设备当前离线。可尝试点击「网络唤醒」启动电脑，或检查主机网络与 Sunshine 服务。'
                   : '未能确认主机在线。请检查主机地址、网络和 Sunshine 服务，再检测或尝试连接。',
-              style: const TextStyle(
-                color: AppColors.muted,
-                height: 1.5,
-                fontSize: 13,
-              ),
+              style: TextStyle(color: colors.muted, height: 1.5, fontSize: 13),
             ),
           ),
       ],
@@ -1277,6 +1292,7 @@ class _Welcome extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final surface = context.colors.surface;
     final introduction = Padding(
       padding: EdgeInsets.all(wide ? 36 : 22),
       child: Column(
@@ -1287,13 +1303,13 @@ class _Welcome extends StatelessWidget {
         children: [
           Text(
             '连接第一台电脑',
-            style: AppStyles.pageHeading.copyWith(fontSize: wide ? 28 : 22),
+            style: context.pageHeading.copyWith(fontSize: wide ? 28 : 22),
           ),
           const SizedBox(height: 10),
           Text(
             '自动发现同一局域网内的电脑，也可以手动输入 IP 地址或主机名。',
             textAlign: wide ? TextAlign.start : TextAlign.center,
-            style: AppStyles.caption.copyWith(fontSize: 14),
+            style: context.caption.copyWith(fontSize: 14),
           ),
           const SizedBox(height: 22),
           FilledButton.icon(
@@ -1319,8 +1335,8 @@ class _Welcome extends StatelessWidget {
                 child: AppBrand(),
               ),
             Material(
-              color: AppColors.surface,
-              shape: AppStyles.panel,
+              color: surface,
+              shape: context.panel,
               clipBehavior: Clip.antiAlias,
               child: wide
                   ? Stack(
@@ -1334,12 +1350,12 @@ class _Welcome extends StatelessWidget {
                             ),
                           ),
                         ),
-                        const Positioned.fill(
+                        Positioned.fill(
                           child: DecoratedBox(
                             decoration: BoxDecoration(
                               gradient: LinearGradient(
-                                colors: [Colors.white, Color(0x00ffffff)],
-                                stops: [.37, .61],
+                                colors: [surface, surface.withValues(alpha: 0)],
+                                stops: const [.37, .61],
                               ),
                             ),
                           ),
@@ -1361,7 +1377,7 @@ class _Welcome extends StatelessWidget {
                     ),
             ),
             const SizedBox(height: 28),
-            const Text('首次连接', style: AppStyles.sectionHeading),
+            Text('首次连接', style: context.sectionHeading),
             const SizedBox(height: 14),
             _ConnectionSteps(horizontal: wide),
           ],
@@ -1378,6 +1394,7 @@ class _ConnectionSteps extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.colors;
     const steps = [
       ('开启被控', '在电脑上打开「本机被控」，点击「开启被控」，或运行 Sunshine。'),
       ('选择电脑', '点击「添加设备」，选择扫描到的电脑或输入主机地址和端口。'),
@@ -1397,8 +1414,8 @@ class _ConnectionSteps extends StatelessWidget {
               children: [
                 CircleAvatar(
                   radius: 15,
-                  backgroundColor: AppColors.accentSoft,
-                  foregroundColor: AppColors.accent,
+                  backgroundColor: colors.primaryContainer,
+                  foregroundColor: colors.primary,
                   child: Text(
                     '${index + 1}',
                     style: const TextStyle(
@@ -1414,14 +1431,14 @@ class _ConnectionSteps extends StatelessWidget {
                     children: [
                       Text(
                         step.$1,
-                        style: const TextStyle(
-                          color: AppColors.ink,
+                        style: TextStyle(
+                          color: colors.onSurface,
                           fontSize: 15,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
                       const SizedBox(height: 5),
-                      Text(step.$2, style: AppStyles.caption),
+                      Text(step.$2, style: context.caption),
                     ],
                   ),
                 ),

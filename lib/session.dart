@@ -58,52 +58,55 @@ class Session {
             final route = DialogRoute<void>(
               context: navigator.context,
               barrierDismissible: false,
-              builder: (context) => PopScope(
-                canPop: false,
-                child: AlertDialog(
-                  title: const Text('配对此设备'),
-                  scrollable: true,
-                  content: SizedBox(
-                    width: 360,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          '在「${device.name}」上打开 SM 远程的「本机被控」，选择配对请求并输入以下配对码。',
-                        ),
-                        const SizedBox(height: 18),
-                        Container(
-                          padding: const EdgeInsets.symmetric(vertical: 16),
-                          decoration: const BoxDecoration(
-                            color: AppColors.accentSoft,
-                            borderRadius: AppRadii.card,
+              builder: (context) {
+                final colors = context.colors;
+                return PopScope(
+                  canPop: false,
+                  child: AlertDialog(
+                    title: const Text('配对此设备'),
+                    scrollable: true,
+                    content: SizedBox(
+                      width: 360,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            '在「${device.name}」上打开 SM 远程的「本机被控」，选择配对请求并输入以下配对码。',
                           ),
-                          child: SelectableText(
-                            pin,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              color: AppColors.accent,
-                              fontSize: 32,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 8,
+                          const SizedBox(height: 18),
+                          Container(
+                            padding: const EdgeInsets.symmetric(vertical: 16),
+                            decoration: BoxDecoration(
+                              color: colors.primaryContainer,
+                              borderRadius: AppRadii.card,
+                            ),
+                            child: SelectableText(
+                              pin,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: colors.primary,
+                                fontSize: 32,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 8,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
+                    actions: [
+                      TextButton(
+                        onPressed: () {
+                          cancelDesktopPairing();
+                          hidePin();
+                        },
+                        child: const Text('取消配对'),
+                      ),
+                    ],
                   ),
-                  actions: [
-                    TextButton(
-                      onPressed: () {
-                        cancelDesktopPairing();
-                        hidePin();
-                      },
-                      child: const Text('取消配对'),
-                    ),
-                  ],
-                ),
-              ),
+                );
+              },
             );
             pinRoute = route;
             unawaited(navigator.push(route));

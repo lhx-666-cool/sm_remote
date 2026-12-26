@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_theme.dart';
 import 'autostart.dart';
@@ -13,15 +15,86 @@ import 'host_settings.dart';
 import 'host_ui.dart';
 import 'session.dart';
 import 'stream_settings.dart';
-import 'update_ui.dart';
 
-void main(List<String> args) =>
-    runApp(MainApp(autostart: args.contains('--autostart')));
+void main(List<String> args) => runApp(
+  MainApp(
+    desktop: Platform.isLinux || Platform.isWindows || Platform.isMacOS,
+    autostart: args.contains('--autostart'),
+  ),
+);
 
-class MainApp extends StatelessWidget {
-  const MainApp({this.autostart = false, super.key});
+class MainApp extends StatefulWidget {
+  const MainApp({this.desktop = false, this.autostart = false, super.key});
 
+  final bool desktop;
   final bool autostart;
+
+  @override
+  State<MainApp> createState() => _MainAppState();
+}
+
+class _MainAppState extends State<MainApp> {
+  static const _themeKey = 'sm_remote.themeMode';
+  final _preferences = SharedPreferencesAsync();
+  final _light = appTheme(Brightness.light);
+  final _dark = appTheme(Brightness.dark);
+  ThemeMode? _mode;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_restoreTheme());
+  }
+
+  Future<void> _restoreTheme() async {
+    try {
+      final name = await _preferences.getString(_themeKey);
+      final saved = ThemeMode.values
+          .where((mode) => mode.name == name)
+          .firstOrNull;
+      if (mounted && _mode == null && saved != null) {
+        setState(() => _mode = saved);
+      }
+    } on Exception {
+      // Keep following the system if local preferences are unavailable.
+    }
+  }
+
+  Future<void> _openAppearance(BuildContext context) async {
+    final current = _mode ?? ThemeMode.system;
+    final selected = await showDialog<ThemeMode>(
+      context: context,
+      builder: (dialog) => SimpleDialog(
+        title: const Text('外观'),
+        children: [
+          for (final (mode, label, icon) in const [
+            (ThemeMode.system, '跟随系统', Icons.brightness_auto_outlined),
+            (ThemeMode.light, '浅色模式', Icons.light_mode_outlined),
+            (ThemeMode.dark, '暗色模式', Icons.dark_mode_outlined),
+          ])
+            ListTile(
+              leading: Icon(icon),
+              title: Text(label),
+              selected: current == mode,
+              trailing: current == mode
+                  ? const Icon(Icons.check_rounded)
+                  : null,
+              onTap: () => Navigator.pop(dialog, mode),
+            ),
+        ],
+      ),
+    );
+    if (!mounted || selected == null || selected == _mode) return;
+    setState(() => _mode = selected);
+    try {
+      await _preferences.setString(_themeKey, selected.name);
+    } on Exception {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('外观已切换，但无法保存设置')));
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -31,16 +104,29 @@ class MainApp extends StatelessWidget {
       locale: const Locale('zh', 'CN'),
       supportedLocales: const [Locale('zh', 'CN')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      theme: appTheme(),
-      home: StartupCheck(child: _Library(autostart: autostart)),
+      theme: _light,
+      darkTheme: _dark,
+      themeMode: _mode ?? ThemeMode.system,
+      home: _Library(
+        desktop: widget.desktop,
+        autostart: widget.autostart,
+        onAppearance: _openAppearance,
+      ),
     );
   }
 }
 
 class _Library extends StatefulWidget {
-  const _Library({required this.autostart});
+  const _Library({
+    required this.desktop,
+    required this.autostart,
+    required this.onAppearance,
+  });
+
+  final bool desktop;
 
   final bool autostart;
+  final Future<void> Function(BuildContext) onAppearance;
 
   @override
   State<_Library> createState() => _LibraryState();
@@ -49,9 +135,7 @@ class _Library extends StatefulWidget {
 class _LibraryState extends State<_Library> {
   final _store = DeviceStore();
   final _session = Session();
-  final _host = Platform.isLinux || Platform.isWindows || Platform.isMacOS
-      ? HostRuntime()
-      : null;
+  late final _host = widget.desktop ? HostRuntime() : null;
   List<Device>? _devices;
   Object? _loadError;
   Future<void> _saveQueue = Future.value();
@@ -223,6 +307,8 @@ class _LibraryState extends State<_Library> {
             onStreamingChanged: onStreamingChanged,
           ),
       onSettings: _openSettings,
+      onAppearance: () => widget.onAppearance(context),
+      onInstallUpdate: kReleaseMode ? _desktop?.installUpdate : null,
       hostStatus: _host,
       hostEnabled: () => _host?.running ?? false,
       onHost: switch (_host) {

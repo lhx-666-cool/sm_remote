@@ -41,6 +41,21 @@ class HostRuntime extends ChangeNotifier {
   ];
   static HostRuntime? _owner;
 
+  static const screenRecordingDenied = 'macOS 未允许当前版本录制屏幕。请在「本机被控」中查看授权步骤。';
+
+  // Sunshine checks CGPreflightScreenCaptureAccess in the actual capture
+  // process on each start. A separate permission cache can outlive its grant.
+  @visibleForTesting
+  static String? captureFailure(String output) {
+    if (output.contains('No screen capture permission!')) {
+      return screenRecordingDenied;
+    }
+    if (output.contains('Video failed to find working encoder')) {
+      return 'Sunshine 无法捕获屏幕或找到可用的编码器。请检查显示器、录屏权限和图形驱动。';
+    }
+    return null;
+  }
+
   _HostProcess? _host;
   Future<void>? _starting;
   Future<void>? _stopping;
@@ -559,7 +574,7 @@ class _Launch {
 
 class _HostProcess {
   _HostProcess(this.process, this.authorization, this.basePort) {
-    process.stdout
+    final output = process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
         .listen((line) {
@@ -575,9 +590,19 @@ class _HostProcess {
             tools?.disconnect();
           }
         });
-    process.stderr.transform(const Utf8Decoder(allowMalformed: true)).listen(_record);
+    final errors = process.stderr.transform(const Utf8Decoder(allowMalformed: true)).listen(_record);
     unawaited(process.stdin.done.then<void>((_) {}, onError: (Object _) {}));
-    exited = process.exitCode.then((code) => exitCode = code);
+    // macOS may deliver the exit code before Sunshine's permission diagnostic.
+    final logs = Platform.isMacOS
+        ? Future.wait([output.asFuture<void>(), errors.asFuture<void>()])
+        : null;
+    exited = process.exitCode.then((code) async {
+      if (logs != null && !_stopping) {
+        // A launched application may still hold one of the inherited pipes.
+        await logs.timeout(const Duration(milliseconds: 300), onTimeout: () => []);
+      }
+      return exitCode = code;
+    });
   }
 
   final Process process;
@@ -589,7 +614,7 @@ class _HostProcess {
   int? exitCode;
   String _output = '';
   bool _stopping = false;
-  bool _captureFailed = false;
+  String? _captureError;
   bool _streaming = false;
 
   void attachTools(SessionTools channel) {
@@ -600,16 +625,14 @@ class _HostProcess {
 
   void _record(String data) {
     _output += data;
-    if (_output.contains('Video failed to find working encoder')) {
-      _captureFailed = true;
+    if (_captureError != HostRuntime.screenRecordingDenied) {
+      _captureError = HostRuntime.captureFailure(_output) ?? _captureError;
     }
     if (_output.length > 8192) _output = _output.substring(_output.length - 8192);
   }
 
   void checkCapture() {
-    if (_captureFailed) {
-      throw StateError('Sunshine 无法捕获屏幕或找到可用的编码器。请检查显示器、录屏权限和图形驱动。');
-    }
+    if (_captureError case final message?) throw StateError(message);
   }
 
   String get diagnostic {
@@ -621,7 +644,7 @@ class _HostProcess {
     return '';
   }
 
-  String exitMessage(int code) => 'Sunshine 主机已退出（$code）$diagnostic';
+  String exitMessage(int code) => _captureError ?? 'Sunshine 主机已退出（$code）$diagnostic';
 
   void pinCertificate(List<int> expected) {
     api = HttpClient(context: SecurityContext(withTrustedRoots: false))

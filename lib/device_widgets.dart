@@ -34,8 +34,9 @@ class DeviceTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.colors;
     final online = health == DeviceHealth.online;
-    final background = selected ? AppColors.accentSoft : AppColors.surface;
+    final background = selected ? colors.primaryContainer : colors.surface;
     return Semantics(
       button: true,
       selected: selected,
@@ -44,7 +45,9 @@ class DeviceTile extends StatelessWidget {
         shape: RoundedRectangleBorder(
           borderRadius: AppRadii.card,
           side: BorderSide(
-            color: selected ? const Color(0xffaac4ff) : AppColors.borderSubtle,
+            color: selected
+                ? colors.primary.withValues(alpha: .4)
+                : colors.borderSubtle,
           ),
         ),
         color: background,
@@ -63,19 +66,19 @@ class DeviceTile extends StatelessWidget {
                       height: 44,
                       decoration: BoxDecoration(
                         color: selected
-                            ? AppColors.accent
+                            ? colors.primary
                             : online
-                            ? AppColors.accentSoft
-                            : AppColors.segmentBg,
+                            ? colors.primaryContainer
+                            : colors.surfaceContainer,
                         borderRadius: AppRadii.control,
                       ),
                       child: Icon(
                         deviceOsIcon(device.os),
                         color: selected
-                            ? Colors.white
+                            ? colors.onPrimary
                             : online
-                            ? AppColors.accent
-                            : AppColors.muted,
+                            ? colors.primary
+                            : colors.muted,
                         size: 23,
                       ),
                     ),
@@ -104,7 +107,7 @@ class DeviceTile extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: selected ? AppColors.accent : AppColors.ink,
+                          color: selected ? colors.primary : colors.onSurface,
                           fontSize: 15,
                           fontWeight: FontWeight.w600,
                         ),
@@ -114,10 +117,7 @@ class DeviceTile extends StatelessWidget {
                         device.displayAddress,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          color: AppColors.muted,
-                        ),
+                        style: TextStyle(fontSize: 13, color: colors.muted),
                       ),
                     ],
                   ),
@@ -127,8 +127,8 @@ class DeviceTile extends StatelessWidget {
                     padding: const EdgeInsets.only(left: 8),
                     child: Text(
                       '${probe!.latencyMs}ms',
-                      style: const TextStyle(
-                        color: AppColors.success,
+                      style: TextStyle(
+                        color: colors.success,
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
                       ),
@@ -138,7 +138,7 @@ class DeviceTile extends StatelessWidget {
                 Icon(
                   Icons.chevron_right_rounded,
                   size: 20,
-                  color: selected ? AppColors.accent : AppColors.muted,
+                  color: selected ? colors.primary : colors.muted,
                 ),
               ],
             ),
@@ -158,6 +158,7 @@ class QuickAppTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.colors;
     final icon = switch (app.icon) {
       'terminal' => Icons.terminal_rounded,
       'browser' => Icons.public_rounded,
@@ -166,8 +167,8 @@ class QuickAppTile extends StatelessWidget {
       _ => Icons.apps_rounded,
     };
     return Material(
-      color: AppColors.surface,
-      shape: AppStyles.panel,
+      color: colors.surface,
+      shape: context.panel,
       child: InkWell(
         onTap: onTap,
         borderRadius: AppRadii.card,
@@ -175,15 +176,15 @@ class QuickAppTile extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(14, 10, 4, 10),
           child: Row(
             children: [
-              Icon(icon, color: AppColors.accent, size: 22),
+              Icon(icon, color: colors.primary, size: 22),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   app.label,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppColors.ink,
+                  style: TextStyle(
+                    color: colors.onSurface,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -192,10 +193,10 @@ class QuickAppTile extends StatelessWidget {
                 IconButton(
                   tooltip: '移除${app.label}',
                   onPressed: onDelete,
-                  icon: const Icon(
+                  icon: Icon(
                     Icons.close_rounded,
                     size: 17,
-                    color: AppColors.muted,
+                    color: colors.muted,
                   ),
                 )
               else
@@ -212,10 +213,10 @@ class StripDivider extends StatelessWidget {
   const StripDivider({super.key});
 
   @override
-  Widget build(BuildContext context) => const SizedBox(
+  Widget build(BuildContext context) => SizedBox(
     height: 24,
     width: 1,
-    child: ColoredBox(color: AppColors.line),
+    child: ColoredBox(color: context.colors.outlineVariant),
   );
 }
 
@@ -239,11 +240,12 @@ class IconCell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.colors;
     final color = selected
-        ? AppColors.accent
+        ? colors.primary
         : onTap == null
-        ? AppColors.muted
-        : AppColors.segmentText;
+        ? colors.muted
+        : colors.onSurfaceVariant;
     final glyph = Stack(
       clipBehavior: Clip.none,
       children: [
@@ -258,7 +260,7 @@ class IconCell extends StatelessWidget {
               decoration: BoxDecoration(
                 color: badgeColor,
                 shape: BoxShape.circle,
-                border: Border.all(color: AppColors.surface, width: 1.5),
+                border: Border.all(color: colors.surface, width: 1.5),
               ),
             ),
           ),
@@ -281,7 +283,7 @@ class IconCell extends StatelessWidget {
       button: true,
       child: Material(
         color: selected && horizontal
-            ? AppColors.accentSoft
+            ? colors.primaryContainer
             : Colors.transparent,
         borderRadius: AppRadii.control,
         child: InkWell(
@@ -311,7 +313,7 @@ class IconCell extends StatelessWidget {
                         ),
                         decoration: BoxDecoration(
                           color: selected
-                              ? AppColors.accentSoft
+                              ? colors.primaryContainer
                               : Colors.transparent,
                           borderRadius: AppRadii.card,
                         ),
@@ -391,12 +393,13 @@ class InfoRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.colors;
     final heading = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: 18, color: AppColors.muted),
+        Icon(icon, size: 18, color: colors.muted),
         const SizedBox(width: 10),
-        Text(label, style: AppStyles.caption),
+        Text(label, style: context.caption),
       ],
     );
     return LayoutBuilder(
@@ -409,8 +412,8 @@ class InfoRow extends StatelessWidget {
               child: SelectableText(
                 value,
                 textAlign: stacked ? TextAlign.start : TextAlign.end,
-                style: const TextStyle(
-                  color: AppColors.ink,
+                style: TextStyle(
+                  color: colors.onSurface,
                   fontSize: 14,
                   fontWeight: FontWeight.w500,
                 ),
@@ -420,11 +423,7 @@ class InfoRow extends StatelessWidget {
               IconButton(
                 tooltip: '复制$label',
                 onPressed: onCopy,
-                icon: const Icon(
-                  Icons.copy_rounded,
-                  size: 17,
-                  color: AppColors.accent,
-                ),
+                icon: Icon(Icons.copy_rounded, size: 17, color: colors.primary),
               ),
           ],
         );

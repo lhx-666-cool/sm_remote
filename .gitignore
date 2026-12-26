@@ -49,6 +49,9 @@ app.*.map.json
 # Local reference assets (not part of source release)
 /example/
 /github_action_secrets.txt
+*.p12
+**/macos-signing/
+**/github.env
 
 # Widget Preview related
 .widget_preview/

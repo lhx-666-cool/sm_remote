@@ -1,23 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
 abstract final class AppColors {
-  static const background = Color(0xfff3f6fb);
-  static const surface = Color(0xffffffff);
-  static const softSurface = Color(0xfff5f8fc);
-  static const segmentBg = Color(0xffedf2f8);
-  static const ink = Color(0xff142640);
-  static const segmentText = Color(0xff3d506a);
-  static const muted = Color(0xff60718a);
-  static const accent = Color(0xff245cda);
-  static const accentSoft = Color(0xffe9f0ff);
-  static const line = Color(0xffdfe7f1);
-  static const dividerSoft = Color(0xffeaf0f6);
-  static const borderSubtle = Color(0xffe6ecf4);
-  static const danger = Color(0xffbf3544);
-  static const dangerBg = Color(0xffffeeed);
-  static const dangerText = Color(0xff992838);
-  static const success = Color(0xff08785c);
-  static const successSoft = Color(0xffe0f7ef);
   static const onlineDot = Color(0xff20c696);
   static const badgeDark = Color(0x99102440);
 }
@@ -27,84 +10,114 @@ abstract final class AppRadii {
   static const control = BorderRadius.all(Radius.circular(11));
 }
 
-abstract final class AppStyles {
-  static const pageHeading = TextStyle(
-    color: AppColors.ink,
-    fontSize: 22,
-    fontWeight: FontWeight.w700,
-  );
-  static const sectionHeading = TextStyle(
-    color: AppColors.ink,
-    fontSize: 16,
-    fontWeight: FontWeight.w700,
-  );
-  static const caption = TextStyle(
-    color: AppColors.muted,
-    fontSize: 13,
-    height: 1.55,
-  );
-  static const panel = RoundedRectangleBorder(
+extension AppScheme on ColorScheme {
+  bool get _dark => brightness == Brightness.dark;
+
+  Color get muted => _dark ? const Color(0xffa9b9d0) : const Color(0xff60718a);
+  Color get dividerSoft =>
+      _dark ? const Color(0xff2a394e) : const Color(0xffeaf0f6);
+  Color get borderSubtle =>
+      _dark ? const Color(0xff304057) : const Color(0xffe6ecf4);
+  Color get success =>
+      _dark ? const Color(0xff6ae2be) : const Color(0xff08785c);
+  Color get successSoft =>
+      _dark ? const Color(0xff143e39) : const Color(0xffe0f7ef);
+
+  RoundedRectangleBorder get _panel => RoundedRectangleBorder(
     borderRadius: AppRadii.card,
-    side: BorderSide(color: AppColors.line),
+    side: BorderSide(color: outlineVariant),
   );
 }
 
-ThemeData appTheme() {
-  const control = RoundedRectangleBorder(borderRadius: AppRadii.control);
-  const input = OutlineInputBorder(
-    borderRadius: AppRadii.control,
-    borderSide: BorderSide(color: AppColors.line),
+extension AppStyles on BuildContext {
+  ColorScheme get colors => Theme.of(this).colorScheme;
+  RoundedRectangleBorder get panel => colors._panel;
+  TextStyle get pageHeading => TextStyle(
+    color: colors.onSurface,
+    fontSize: 22,
+    fontWeight: FontWeight.w700,
   );
+  TextStyle get sectionHeading => TextStyle(
+    color: colors.onSurface,
+    fontSize: 16,
+    fontWeight: FontWeight.w700,
+  );
+  TextStyle get caption =>
+      TextStyle(color: colors.muted, fontSize: 13, height: 1.55);
+}
+
+ThemeData appTheme(Brightness brightness) {
+  final dark = brightness == Brightness.dark;
+  Color tone(int light, int night) => Color(dark ? night : light);
+  final background = tone(0xfff3f6fb, 0xff101825);
+  final colors = ColorScheme.fromSeed(
+    brightness: brightness,
+    seedColor: const Color(0xff245cda),
+    primary: tone(0xff245cda, 0xff9bbfff),
+    onPrimary: tone(0xffffffff, 0xff072e65),
+    primaryContainer: tone(0xffe9f0ff, 0xff203c64),
+    surface: tone(0xffffffff, 0xff192436),
+    surfaceContainerLow: tone(0xfff5f8fc, 0xff1f2d42),
+    surfaceContainer: tone(0xffedf2f8, 0xff27364c),
+    onSurface: tone(0xff142640, 0xffe8effb),
+    onSurfaceVariant: tone(0xff3d506a, 0xffc6d3e6),
+    outlineVariant: tone(0xffdfe7f1, 0xff35465e),
+    error: tone(0xffbf3544, 0xffffaab0),
+    errorContainer: tone(0xffffeeed, 0xff51262f),
+    onErrorContainer: tone(0xff992838, 0xffffc9cc),
+    inverseSurface: tone(0xff142640, 0xffe1ebfa),
+    onInverseSurface: tone(0xffffffff, 0xff142640),
+    inversePrimary: tone(0xffaaceff, 0xff174cb7),
+  );
+  const control = RoundedRectangleBorder(borderRadius: AppRadii.control);
+  final input = OutlineInputBorder(
+    borderRadius: AppRadii.control,
+    borderSide: BorderSide(color: colors.outlineVariant),
+  );
+  const fonts = [
+    'PingFang SC',
+    'Microsoft YaHei',
+    'Noto Sans CJK SC',
+    'sans-serif',
+  ];
   return ThemeData(
-    colorScheme: ColorScheme.fromSeed(
-      seedColor: AppColors.accent,
-      primary: AppColors.accent,
-      onPrimary: Colors.white,
-      primaryContainer: AppColors.accentSoft,
-      surface: AppColors.surface,
-      onSurface: AppColors.ink,
-      onSurfaceVariant: AppColors.muted,
-      outlineVariant: AppColors.line,
-      error: AppColors.danger,
-    ),
-    fontFamilyFallback: const [
-      'PingFang SC',
-      'Microsoft YaHei',
-      'Noto Sans CJK SC',
-      'sans-serif',
-    ],
-    scaffoldBackgroundColor: AppColors.background,
-    dividerColor: AppColors.line,
-    appBarTheme: const AppBarThemeData(
-      backgroundColor: AppColors.background,
-      foregroundColor: AppColors.ink,
+    colorScheme: colors,
+    fontFamilyFallback: fonts,
+    scaffoldBackgroundColor: background,
+    dividerColor: colors.outlineVariant,
+    dividerTheme: DividerThemeData(color: colors.outlineVariant),
+    appBarTheme: AppBarThemeData(
+      backgroundColor: background,
+      foregroundColor: colors.onSurface,
       centerTitle: false,
       scrolledUnderElevation: 0,
     ),
-    dialogTheme: const DialogThemeData(
-      backgroundColor: AppColors.surface,
+    dialogTheme: DialogThemeData(
+      backgroundColor: colors.surface,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(
+      shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.all(Radius.circular(20)),
       ),
       titleTextStyle: TextStyle(
+        fontFamilyFallback: fonts,
         fontSize: 19,
         fontWeight: FontWeight.w700,
-        color: AppColors.ink,
+        color: colors.onSurface,
       ),
       contentTextStyle: TextStyle(
+        fontFamilyFallback: fonts,
         fontSize: 14,
-        color: AppColors.segmentText,
+        color: colors.onSurfaceVariant,
         height: 1.55,
       ),
     ),
     inputDecorationTheme: InputDecorationThemeData(
       filled: true,
-      fillColor: AppColors.softSurface,
+      fillColor: colors.surfaceContainerLow,
       border: input,
       enabledBorder: input,
       focusedBorder: input.copyWith(
-        borderSide: const BorderSide(color: AppColors.accent, width: 1.5),
+        borderSide: BorderSide(color: colors.primary, width: 1.5),
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(
@@ -117,21 +130,21 @@ ThemeData appTheme() {
       style: OutlinedButton.styleFrom(
         shape: control,
         minimumSize: const Size(64, 42),
-        side: const BorderSide(color: AppColors.line),
-        foregroundColor: AppColors.segmentText,
+        side: BorderSide(color: colors.outlineVariant),
+        foregroundColor: colors.onSurfaceVariant,
       ),
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(shape: control),
     ),
-    popupMenuTheme: const PopupMenuThemeData(
-      color: AppColors.surface,
+    popupMenuTheme: PopupMenuThemeData(
+      color: colors.surface,
       surfaceTintColor: Colors.transparent,
-      shape: AppStyles.panel,
+      shape: colors._panel,
     ),
-    snackBarTheme: const SnackBarThemeData(
-      backgroundColor: AppColors.ink,
-      actionTextColor: Color(0xffaaceff),
+    snackBarTheme: SnackBarThemeData(
+      backgroundColor: colors.inverseSurface,
+      actionTextColor: colors.inversePrimary,
       behavior: SnackBarBehavior.floating,
       shape: control,
     ),
@@ -156,14 +169,14 @@ class AppBrand extends StatelessWidget {
       ),
       if (!compact) const SizedBox(width: 10),
       if (!compact)
-        const Flexible(
+        Flexible(
           child: Text(
             'SM 远程',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: 19,
-              color: AppColors.ink,
+              color: context.colors.onSurface,
               fontWeight: FontWeight.w700,
             ),
           ),
@@ -238,12 +251,12 @@ class SettingsDialog extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(20, 12, 10, 10),
       child: Row(
         children: [
-          Icon(icon, size: 22, color: AppColors.accent),
+          Icon(icon, size: 22, color: context.colors.primary),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
               title,
-              style: AppStyles.sectionHeading.copyWith(fontSize: 18),
+              style: context.sectionHeading.copyWith(fontSize: 18),
             ),
           ),
           IconButton(
@@ -274,7 +287,7 @@ class SettingsDialog extends StatelessWidget {
                   child: SingleChildScrollView(
                     child: Text(
                       error!,
-                      style: const TextStyle(color: AppColors.danger),
+                      style: TextStyle(color: context.colors.error),
                     ),
                   ),
                 ),
@@ -295,9 +308,8 @@ class SettingsDialog extends StatelessWidget {
         ],
       ),
     );
-    const divider = Divider(height: 1, color: AppColors.line);
+    const divider = Divider(height: 1);
     return Dialog(
-      backgroundColor: AppColors.surface,
       insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
       constraints: const BoxConstraints(maxWidth: 540, maxHeight: 760),
       child: LayoutBuilder(
@@ -342,8 +354,8 @@ class SegmentRow<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     final scale = MediaQuery.textScalerOf(context).scale(13) / 13;
     return DecoratedBox(
-      decoration: const BoxDecoration(
-        color: AppColors.segmentBg,
+      decoration: BoxDecoration(
+        color: context.colors.surfaceContainer,
         borderRadius: AppRadii.control,
       ),
       child: Padding(
@@ -364,7 +376,7 @@ class SegmentRow<T> extends StatelessWidget {
                       selected: value == selected,
                       child: Material(
                         color: value == selected
-                            ? AppColors.accent
+                            ? context.colors.primary
                             : Colors.transparent,
                         borderRadius: BorderRadius.circular(8),
                         child: InkWell(
@@ -384,8 +396,8 @@ class SegmentRow<T> extends StatelessWidget {
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 color: value == selected
-                                    ? Colors.white
-                                    : AppColors.segmentText,
+                                    ? context.colors.onPrimary
+                                    : context.colors.onSurfaceVariant,
                                 fontSize: 13,
                                 fontWeight: value == selected
                                     ? FontWeight.w600

@@ -43,45 +43,27 @@ void main() {
     },
   );
 
-  const start = MaterialApp(
-    home: StartupCheck(child: Scaffold(body: Text('已启动'))),
-  );
-
-  testWidgets('a newer release is offered without blocking startup', (
+  testWidgets('closing a stalled manual check ignores its late result', (
     tester,
   ) async {
     final pending = Completer<http.Response>();
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final dialog = showUpdateDialog(tester.element(find.byType(Scaffold)));
     await http.runWithClient(
-      () => tester.pumpWidget(start),
+      () => tester.pumpAndSettle(),
       () => MockClient((_) => pending.future),
     );
-    expect(find.text('已启动'), findsNothing);
-    pending.complete(release('v0.4.10'));
+    expect(find.text('正在检查更新…'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
     await tester.pumpAndSettle();
-    expect(find.text('已启动'), findsOneWidget);
-    expect(find.text('发现新版本 v0.4.10'), findsOneWidget);
-    expect(find.text('前往 GitHub'), findsOneWidget);
-  });
-
-  testWidgets('a stalled check releases startup and ignores a late answer', (
-    tester,
-  ) async {
-    final pending = Completer<http.Response>();
-    await http.runWithClient(
-      () => tester.pumpWidget(start),
-      () => MockClient((_) => pending.future),
-    );
-    await tester.pump(const Duration(seconds: 3));
-    await tester.pump();
-    expect(find.text('已启动'), findsOneWidget);
+    await dialog;
     pending.complete(release('v1.0.0'));
     await tester.pumpAndSettle();
     expect(find.text('前往 GitHub'), findsNothing);
+    expect(find.byType(AlertDialog), findsNothing);
   });
 
-  testWidgets('offline startup continues and Help can check again', (
-    tester,
-  ) async {
+  testWidgets('Help offers a download for a newer release', (tester) async {
     final home = DeviceHome(
       devices: const [],
       onAdd: (_) async {},
@@ -93,19 +75,28 @@ void main() {
         required onStreamingChanged,
       }) async {},
     );
-    await http.runWithClient(
-      () => tester.pumpWidget(MaterialApp(home: StartupCheck(child: home))),
-      () => MockClient((_) async => throw http.ClientException('offline')),
-    );
+    await tester.pumpWidget(MaterialApp(home: home));
     await tester.pumpAndSettle();
     await tester.tap(find.text('使用帮助'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('检查更新'));
     await http.runWithClient(
       () => tester.pumpAndSettle(),
+      () => MockClient((_) async => release('v0.4.10')),
+    );
+    expect(find.text('发现新版本 v0.4.10\n当前版本 v0.4.9'), findsOneWidget);
+    expect(find.text('前往 GitHub'), findsOneWidget);
+  });
+
+  testWidgets('manual check shows when the app is up to date', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    unawaited(showUpdateDialog(tester.element(find.byType(Scaffold))));
+    await http.runWithClient(
+      () => tester.pumpAndSettle(),
       () => MockClient((_) async => release('v0.4.9')),
     );
     expect(find.text('当前版本 v0.4.9，已是最新版本。'), findsOneWidget);
+    expect(find.text('前往 GitHub'), findsNothing);
   });
 
   testWidgets('manual check offers GitHub if the API is rate limited', (

@@ -223,6 +223,11 @@ jobs:
     name: Build macOS (${{ matrix.arch }} Release)
     runs-on: ${{ matrix.runner }}
     if: startsWith(github.ref, 'refs/tags/v')
+    env:
+      # Public certificate fingerprint shared by both architectures and all releases.
+      # Leave empty only for publishers using a Developer ID Application identity.
+      MACOS_SELF_SIGN_IDENTITY: '701502B0F2FD69D835477A3302D38309E07AD2F9'
+      SIGN_MACOS: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 != '' && secrets.MACOS_CERTIFICATE_PASSWORD != '' }}
     strategy:
       matrix:
         include:
@@ -234,6 +239,12 @@ jobs:
             runner: macos-26
     steps:
       - uses: actions/checkout@v4
+
+      - name: Require a persistent macOS release identity
+        if: env.SIGN_MACOS != 'true'
+        run: |
+          echo '::error::Tag releases require MACOS_CERTIFICATE_P12_BASE64 and MACOS_CERTIFICATE_PASSWORD. See README.md.'
+          exit 1
 
       - uses: jurplel/install-qt-action@v4
         with:
@@ -257,10 +268,57 @@ jobs:
         run: python3 -u tools/host_stage.py --arch ${{ matrix.arch }}
 
       - run: flutter pub get
-      - run: flutter build macos --release
+      - name: Test update signing checks with macOS codesign
+        run: flutter test --no-pub test/update_unix_test.dart
+
+      - name: Import the macOS release identity into a temporary keychain
+        id: signing
+        uses: apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7.2.0
+        with:
+          p12-file-base64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          p12-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+
+      - name: Build macOS app
         env:
           FLUTTER_XCODE_ARCHS: ${{ matrix.apple_arch }}
           FLUTTER_XCODE_SM_MAC_ARCH: ${{ matrix.arch }}
+          IDENTITIES: ${{ steps.signing.outputs.identities }}
+        run: |
+          if [[ -z "$MACOS_SELF_SIGN_IDENTITY" ]]; then
+            identity=$(jq -er '[.[] | select(.name | startswith("Developer ID Application: "))] |
+              if length == 1 then .[0] | [.hash, .name] | @tsv
+              else error("Expected exactly one Developer ID Application identity") end' <<< "$IDENTITIES")
+            if [[ ! "$identity" =~ ^([[:xdigit:]]{40})[[:space:]].*\(([A-Z0-9]{10})\)$ ]]; then
+              echo '::error::Invalid Developer ID certificate or Team ID'
+              exit 1
+            fi
+            export FLUTTER_XCODE_CODE_SIGN_IDENTITY="${BASH_REMATCH[1]}"
+            export FLUTTER_XCODE_DEVELOPMENT_TEAM="${BASH_REMATCH[2]}"
+            export FLUTTER_XCODE_CODE_SIGN_STYLE=Manual
+            export FLUTTER_XCODE_ENABLE_HARDENED_RUNTIME=YES
+            export FLUTTER_XCODE_OTHER_CODE_SIGN_FLAGS=--timestamp
+          fi
+          flutter build macos --release
+          app=build/macos/Build/Products/Release/sm_remote.app
+          if [[ -n "$MACOS_SELF_SIGN_IDENTITY" ]]; then
+            # A fresh runner may not list a self-signed identity as valid until
+            # it is trusted for code signing. Verify the pin before granting trust.
+            cert="$RUNNER_TEMP/sm-remote.cer"
+            security find-certificate -c 'SM Remote Code Signing' -p signing_temp.keychain |
+              openssl x509 -outform DER -out "$cert"
+            identity=$(openssl x509 -inform DER -in "$cert" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':')
+            if [[ "$identity" != "$MACOS_SELF_SIGN_IDENTITY" ]]; then
+              echo '::error::The macOS certificate does not match the pinned release identity.'
+              exit 1
+            fi
+            sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$cert"
+            trap 'sudo security remove-trusted-cert -d "$cert"' EXIT
+            bash tools/desktop/sign-macos.sh "$app" "$identity"
+          else
+            requirement="anchor apple generic and certificate leaf[subject.OU] = \"$FLUTTER_XCODE_DEVELOPMENT_TEAM\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+            codesign --verify -R="identifier \"dev.smremote.smRemote\" and $requirement" "$app"
+            codesign --verify -R="$requirement" "$app/Contents/Helpers/sm-host-supervisor"
+          fi
 
       - name: Verify macOS app and package DMG
         run: |

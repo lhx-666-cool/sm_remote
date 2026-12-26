@@ -21,11 +21,6 @@ class HostSettingsPage extends StatefulWidget {
 }
 
 class _HostSettingsPageState extends State<HostSettingsPage> {
-  static const _bg = AppColors.background;
-  static const _ink = AppColors.ink;
-  static const _muted = AppColors.muted;
-  static const _accent = AppColors.accent;
-  static const _detail = TextStyle(color: _muted, fontSize: 13, height: 1.5);
   static final _captureOptions = HostSettings.captureOptions;
   static final _encoderOptions = HostSettings.encoderOptions;
   static final _bitrateOptions = {
@@ -52,6 +47,9 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
   late var _clipboard = widget.initial.clipboardSync;
   bool _saving = false;
   String? _error;
+
+  TextStyle get _detail =>
+      TextStyle(color: context.colors.muted, fontSize: 13, height: 1.5);
 
   @override
   void dispose() {
@@ -117,12 +115,11 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
   Widget build(BuildContext context) => PopScope<bool>(
     canPop: !_saving,
     child: Scaffold(
-      backgroundColor: _bg,
       appBar: AppBar(
-        backgroundColor: _bg,
-        foregroundColor: _ink,
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+        foregroundColor: context.colors.onSurface,
         surfaceTintColor: Colors.transparent,
-        title: const Text('被控设置', style: AppStyles.pageHeading),
+        title: Text('被控设置', style: context.pageHeading),
       ),
       body: SafeArea(
         top: false,
@@ -142,6 +139,7 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
   );
 
   Widget _layout(BuildContext context, BoxConstraints constraints) {
+    final colors = context.colors;
     final width = constraints.maxWidth;
     final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
     final wide = width >= 840 * scale;
@@ -152,7 +150,7 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
     final notice = Row(
       spacing: 8,
       children: [
-        const Icon(Icons.info_outline_rounded, size: 18, color: _accent),
+        Icon(Icons.info_outline_rounded, size: 18, color: colors.primary),
         Expanded(
           child: Text(
             widget.running
@@ -183,7 +181,7 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
       spacing: 8,
       children: [
         if (_error case final String error)
-          Text(error, style: const TextStyle(color: AppColors.dangerText)),
+          Text(error, style: TextStyle(color: colors.onErrorContainer)),
         if (wide)
           Row(spacing: 16, children: [Expanded(child: notice), actions])
         else
@@ -234,8 +232,8 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
         if (pinActions)
           Container(
             padding: EdgeInsets.symmetric(horizontal: side, vertical: 12),
-            decoration: const BoxDecoration(
-              border: Border(top: BorderSide(color: AppColors.line)),
+            decoration: BoxDecoration(
+              border: Border(top: BorderSide(color: colors.outlineVariant)),
             ),
             child: footer,
           ),
@@ -316,7 +314,7 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
           if (port != HostSettings.defaultPort)
             Text(
               '修改后请在控制端添加设备时同步填写端口 $port',
-              style: const TextStyle(color: _accent),
+              style: TextStyle(color: context.colors.primary),
             ),
         ],
       ),
@@ -330,14 +328,14 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
       (value) => setState(() => _encryption = value),
       subtitle: '建议开启。关闭不会撤销已授权设备。',
     ),
-    const Divider(height: 1, color: AppColors.line),
+    Divider(height: 1, color: context.colors.outlineVariant),
     _toggle(
       '允许隐私屏',
       _privacy,
       (value) => setState(() => _privacy = value),
       subtitle: '允许已配对设备在串流时遮黑本机显示器，断开后恢复。不锁定输入，请先在本机确认显示效果。',
     ),
-    const Divider(height: 1, color: AppColors.line),
+    Divider(height: 1, color: context.colors.outlineVariant),
     _toggle(
       '允许剪贴板同步',
       _clipboard,
@@ -397,7 +395,7 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
         hint: '留空使用系统默认设备',
         help: '只有需要指定音频设备时才填写。',
       ),
-    const Divider(height: 1, color: AppColors.line),
+    Divider(height: 1, color: context.colors.outlineVariant),
     _toggle('允许远程键盘', _keyboard, (value) => setState(() => _keyboard = value)),
     _toggle('允许远程鼠标和触控', _mouse, (value) => setState(() => _mouse = value)),
     _toggle(
@@ -407,30 +405,33 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
     ),
   ]);
 
-  Widget _section(String title, IconData icon, List<Widget> fields) => Material(
-    color: AppColors.surface,
-    shape: const RoundedRectangleBorder(
-      borderRadius: AppRadii.card,
-      side: BorderSide(color: AppColors.line),
-    ),
-    child: Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            spacing: 8,
-            children: [
-              Icon(icon, size: 20, color: _accent),
-              Expanded(child: Text(title, style: AppStyles.sectionHeading)),
-            ],
-          ),
-          const SizedBox(height: 10),
-          ...fields,
-        ],
+  Widget _section(String title, IconData icon, List<Widget> fields) {
+    final colors = context.colors;
+    return Material(
+      color: colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: AppRadii.card,
+        side: BorderSide(color: colors.outlineVariant),
       ),
-    ),
-  );
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              spacing: 8,
+              children: [
+                Icon(icon, size: 20, color: colors.primary),
+                Expanded(child: Text(title, style: context.sectionHeading)),
+              ],
+            ),
+            const SizedBox(height: 10),
+            ...fields,
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _text(
     String label,
@@ -494,8 +495,10 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
     String? subtitle,
   }) => SwitchListTile(
     contentPadding: EdgeInsets.zero,
-    title: Text(title, style: const TextStyle(color: _ink, fontSize: 15)),
-    subtitle: subtitle == null ? null : Text(subtitle, style: _detail),
+    title: Text(title, style: const TextStyle(fontSize: 15)),
+    subtitle: subtitle == null
+        ? null
+        : Text(subtitle, style: _saving ? null : _detail),
     value: enabled,
     onChanged: _saving ? null : change,
   );

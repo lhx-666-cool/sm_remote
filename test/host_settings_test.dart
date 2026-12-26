@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sm_remote/autostart.dart';
@@ -46,7 +47,57 @@ class _RunningHost extends HostRuntime {
   }
 }
 
+class _UpdatedMacHost extends _RunningHost {
+  _UpdatedMacHost() {
+    running = false;
+  }
+
+  String startupLog = 'Error: No screen capture permission!\n'
+      'Fatal: Video failed to find working encoder';
+
+  @override
+  Future<void> start() async {
+    final message = HostRuntime.captureFailure(startupLog);
+    if (message != null) throw StateError(message);
+    await super.start();
+  }
+}
+
 void main() {
+  testWidgets('an updated Mac can repair screen recording and retry hosting', (tester) async {
+    final host = _UpdatedMacHost();
+    addTearDown(host.dispose);
+    const channel = MethodChannel('plugins.flutter.io/url_launcher');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    String? opened;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      opened = call.arguments['url'] as String;
+      return false;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(MaterialApp(home: HostPage(runtime: host)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('开启被控'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('添加当前的 sm_remote.app'), findsOneWidget);
+    expect(opened, isNull);
+    await tester.tap(find.text('打开录屏设置'));
+    await tester.pumpAndSettle();
+    expect(opened, 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
+    expect(find.textContaining('请手动打开'), findsOneWidget);
+    host.startupLog = 'Info: Found encoder';
+    await tester.tap(find.text('开启被控'));
+    await tester.pumpAndSettle();
+    expect(find.text('运行中'), findsOneWidget);
+    expect(find.text('打开录屏设置'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  test('encoder failure alone does not tell the user to remove a recording grant', () {
+    expect(HostRuntime.captureFailure('Video failed to find working encoder'), contains('图形驱动'));
+    expect(HostRuntime.captureFailure('Info: CLIENT CONNECTED'), isNull);
+  });
+
   testWidgets('port preview only lists ports for a valid base port', (
     tester,
   ) async {

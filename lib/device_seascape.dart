@@ -7,9 +7,12 @@ class DeviceSeascape extends StatelessWidget {
   const DeviceSeascape({super.key});
 
   @override
-  Widget build(BuildContext context) => const ExcludeSemantics(
+  Widget build(BuildContext context) => ExcludeSemantics(
     child: RepaintBoundary(
-      child: CustomPaint(painter: _HarborPainter(), child: SizedBox.expand()),
+      child: CustomPaint(
+        painter: _HarborPainter(Theme.of(context).brightness == Brightness.dark),
+        child: const SizedBox.expand(),
+      ),
     ),
   );
 }
@@ -24,7 +27,10 @@ class DevicePlatformCover extends StatelessWidget {
   Widget build(BuildContext context) => ExcludeSemantics(
     child: RepaintBoundary(
       child: CustomPaint(
-        painter: _PlatformCoverPainter(os),
+        painter: _PlatformCoverPainter(
+          os,
+          Theme.of(context).brightness == Brightness.dark,
+        ),
         child: const SizedBox.expand(),
       ),
     ),
@@ -32,9 +38,10 @@ class DevicePlatformCover extends StatelessWidget {
 }
 
 class _PlatformCoverPainter extends CustomPainter {
-  const _PlatformCoverPainter(this.os);
+  const _PlatformCoverPainter(this.os, this.dark);
 
   final DeviceOs os;
+  final bool dark;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -52,6 +59,12 @@ class _PlatformCoverPainter extends CustomPainter {
         _paintAndroid(canvas);
       case DeviceOs.unknown:
         _paintGeneric(canvas);
+    }
+    if (dark) {
+      canvas.drawRect(
+        const Rect.fromLTWH(0, 0, 300, 160),
+        Paint()..color = const Color(0x5c0a1a33),
+      );
     }
     canvas.restore();
   }
@@ -272,11 +285,14 @@ class _PlatformCoverPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_PlatformCoverPainter oldDelegate) => oldDelegate.os != os;
+  bool shouldRepaint(_PlatformCoverPainter oldDelegate) =>
+      oldDelegate.os != os || oldDelegate.dark != dark;
 }
 
 class _HarborPainter extends CustomPainter {
-  const _HarborPainter();
+  const _HarborPainter(this.dark);
+
+  final bool dark;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -556,15 +572,38 @@ class _HarborPainter extends CustomPainter {
       512,
       243,
     ]);
+    if (dark) {
+      gradient(const Rect.fromLTWH(0, 0, 600, 320), const [
+        Color(0xf0061638),
+        Color(0xa6123764),
+        Color(0xb3061431),
+      ]);
+      brush.color = const Color(0xcce1f3ff);
+      for (var i = 0; i < 32; i++) {
+        final x = ((i * 167 + 13) % 600).toDouble();
+        final y = ((i * 59 + 7) % 105).toDouble();
+        canvas.drawCircle(Offset(x, y), i.isEven ? .8 : 1.3, brush);
+      }
+    }
     // Paint the lantern and tower above the outer edge of the headland.
     canvas.save();
     canvas.translate(490, 231);
     canvas.scale((size.height * 600 / (size.width * 320)).clamp(.45, 1.2), 1.04);
     canvas.translate(-518, -231);
-    gradient(const Rect.fromLTWH(503, 57, 30, 19), const [
-      Color(0xfff7fbf4),
-      Color(0xff9cc3c5),
-    ]);
+    if (dark) {
+      const glow = Rect.fromLTWH(456, 4, 124, 124);
+      brush.shader = const RadialGradient(
+        colors: [Color(0xd0ffdb88), Color(0x00ffdb88)],
+      ).createShader(glow);
+      canvas.drawRect(glow, brush);
+      brush.shader = null;
+      box(0xffffecac, 503, 57, 30, 19);
+    } else {
+      gradient(const Rect.fromLTWH(503, 57, 30, 19), const [
+        Color(0xfff7fbf4),
+        Color(0xff9cc3c5),
+      ]);
+    }
     polygon(0xfffcf2e8, const [505, 76, 531, 76, 547, 231, 489, 231]);
     polygon(0xfff2637c, const [504, 81, 532, 81, 535, 111, 501, 111]);
     polygon(0xffef5876, const [500, 128, 537, 128, 540, 158, 497, 158]);
@@ -591,5 +630,5 @@ class _HarborPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_HarborPainter oldDelegate) => false;
+  bool shouldRepaint(_HarborPainter oldDelegate) => oldDelegate.dark != dark;
 }

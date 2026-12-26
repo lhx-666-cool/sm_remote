@@ -19,6 +19,7 @@ android {
     namespace = "dev.smremote.sm_remote"
     compileSdk = 37
     ndkVersion = "29.0.14206865"
+    buildFeatures.aidl = true
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -74,6 +75,9 @@ kotlin {
 
 dependencies {
     implementation(project(":moonlight"))
+    implementation("androidx.core:core:1.16.0")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }
 

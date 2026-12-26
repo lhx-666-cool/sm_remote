@@ -143,9 +143,7 @@ class _AddDeviceDialogState extends State<AddDeviceDialog> {
           children: [
             Row(
               children: [
-                const Expanded(
-                  child: Text('局域网发现', style: AppStyles.sectionHeading),
-                ),
+                Expanded(child: Text('局域网发现', style: context.sectionHeading)),
                 if (_scanning)
                   const SizedBox.square(
                     dimension: 18,
@@ -163,15 +161,15 @@ class _AddDeviceDialogState extends State<AddDeviceDialog> {
             if (_discovered.isEmpty)
               Container(
                 padding: const EdgeInsets.all(14),
-                decoration: const BoxDecoration(
-                  color: AppColors.softSurface,
+                decoration: BoxDecoration(
+                  color: context.colors.surfaceContainerLow,
                   borderRadius: AppRadii.control,
                 ),
                 child: Text(
                   _scanning
                       ? '正在搜索同一局域网内开启「本机被控」或 Sunshine 的电脑…'
                       : '未发现设备。请确认两台设备在同一局域网，且电脑已开启被控。',
-                  style: AppStyles.caption,
+                  style: context.caption,
                 ),
               )
             else
@@ -185,7 +183,7 @@ class _AddDeviceDialogState extends State<AddDeviceDialog> {
                   ),
                 ),
             const Divider(height: 36),
-            const Text('手动输入地址', style: AppStyles.sectionHeading),
+            Text('手动输入地址', style: context.sectionHeading),
             const SizedBox(height: 16),
             LayoutBuilder(
               builder: (context, box) {
@@ -287,36 +285,41 @@ class _SystemPicker extends StatelessWidget {
   final ValueChanged<DeviceOs>? onSelect;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      const Text('系统类型', style: AppStyles.caption),
-      const SizedBox(height: 6),
-      Wrap(
-        spacing: 8,
-        runSpacing: 4,
-        children: [
-          for (final os in DeviceOs.values)
-            if (os != DeviceOs.android || os == selected)
-              ChoiceChip(
-                avatar: Icon(
-                  deviceOsIcon(os),
-                  size: 17,
-                  color: os == selected ? AppColors.accent : AppColors.muted,
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('系统类型', style: context.caption),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final os in DeviceOs.values)
+              if (os != DeviceOs.android || os == selected)
+                ChoiceChip(
+                  avatar: Icon(
+                    deviceOsIcon(os),
+                    size: 17,
+                    color: os == selected ? colors.primary : colors.muted,
+                  ),
+                  label: Text(os.label),
+                  selected: os == selected,
+                  showCheckmark: false,
+                  selectedColor: colors.primaryContainer,
+                  side: BorderSide(
+                    color: os == selected
+                        ? colors.primary
+                        : colors.outlineVariant,
+                  ),
+                  onSelected: onSelect == null ? null : (_) => onSelect!(os),
                 ),
-                label: Text(os.label),
-                selected: os == selected,
-                showCheckmark: false,
-                selectedColor: AppColors.accentSoft,
-                side: BorderSide(
-                  color: os == selected ? AppColors.accent : AppColors.line,
-                ),
-                onSelected: onSelect == null ? null : (_) => onSelect!(os),
-              ),
-        ],
-      ),
-    ],
-  );
+          ],
+        ),
+      ],
+    );
+  }
 }
 
 class _DiscoveredTile extends StatelessWidget {
@@ -332,9 +335,10 @@ class _DiscoveredTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.colors;
     return Material(
-      color: AppColors.softSurface,
-      shape: AppStyles.panel,
+      color: colors.surfaceContainerLow,
+      shape: context.panel,
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
         onTap: added ? null : onTap,
@@ -346,12 +350,12 @@ class _DiscoveredTile extends StatelessWidget {
                 width: 36,
                 height: 36,
                 decoration: BoxDecoration(
-                  color: added ? AppColors.muted : AppColors.accent,
+                  color: added ? colors.muted : colors.primary,
                   borderRadius: BorderRadius.circular(9),
                 ),
                 child: Icon(
                   deviceOsIcon(item.os),
-                  color: Colors.white,
+                  color: added ? colors.surface : colors.onPrimary,
                   size: 19,
                 ),
               ),
@@ -364,8 +368,8 @@ class _DiscoveredTile extends StatelessWidget {
                       item.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: AppColors.ink,
+                      style: TextStyle(
+                        color: colors.onSurface,
                         fontWeight: FontWeight.w600,
                         fontSize: 13.5,
                       ),
@@ -373,7 +377,7 @@ class _DiscoveredTile extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text(
                       '${item.port == Device.defaultPort ? item.host : '${item.host}:${item.port}'}${item.latencyMs != null ? ' · ${item.latencyMs}ms' : ''}',
-                      style: AppStyles.caption,
+                      style: context.caption,
                     ),
                   ],
                 ),
@@ -384,13 +388,13 @@ class _DiscoveredTile extends StatelessWidget {
                   vertical: 5,
                 ),
                 decoration: BoxDecoration(
-                  color: added ? AppColors.successSoft : AppColors.accent,
+                  color: added ? colors.successSoft : colors.primary,
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Text(
                   added ? '已添加' : '添加',
                   style: TextStyle(
-                    color: added ? AppColors.success : Colors.white,
+                    color: added ? colors.success : colors.onPrimary,
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
                   ),
@@ -631,9 +635,9 @@ class _AddQuickAppDialogState extends State<AddQuickAppDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 '应用名要与被控电脑在「本机被控」或 Sunshine 中发布的名称一致。',
-                style: AppStyles.caption,
+                style: context.caption,
               ),
               const SizedBox(height: 10),
               Wrap(

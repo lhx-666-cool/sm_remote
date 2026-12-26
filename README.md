@@ -13,7 +13,8 @@
 - **一体化控制与被控**：
   - **桌面端（Linux / Windows / macOS）**：同时内置 Moonlight 与 Sunshine，既可控制其他设备，也可一键开启「本机被控」接收控制，支持**开机自启**与**打开应用时自动开启被控**。
   - **Android 端**：内置 Moonlight 核心，专为触屏优化的远程桌面控制端（仅作控制端，不做被控端）。
-- **检查更新**：启动时自动检查 [GitHub 最新正式版](https://github.com/lhx-666-cool/sm_remote/releases/latest)，最多等待 3 秒，离线或检查失败也会自动进入主界面。发现新版后可点击提示前往 GitHub 下载，也可随时在「使用帮助 → 检查更新」中手动检查。
+- **检查更新**：仅在点击「使用帮助 → 检查更新」时查询 [GitHub 最新正式版](https://github.com/lhx-666-cool/sm_remote/releases/latest)。发现新版后点「下载并安装」，应用会自动匹配安装包、下载并校验。启动和回到前台时不会检查更新。
+- **外观**：默认跟随系统。在主界面的「外观」中可选择浅色模式或暗色模式，重启后保留选择。
 - **设备管理与自动化**：
   - 支持 mDNS 与局域网子网自动扫描发现 Sunshine 主机，自动识别系统类型并记录 MAC 地址与最近连接时间。
   - 支持网络唤醒（Wake-on-LAN）、按设备保存独立串流参数覆盖、自定义快速启动应用列表，以及「仅观看模式」。
@@ -41,6 +42,18 @@
    - `Ctrl + Alt + Shift + F1~F12`：按主机顺序切换显示器
 
 ---
+
+### 下载并安装更新
+
+下载期间可以取消。应用只接受对应版本和架构的正式发布包，并核对文件大小及 GitHub 提供的 SHA-256 摘要。没有匹配的安装包、校验失败或安装目录不可写时，可点「前往 GitHub」手动下载。
+
+- **Android** 默认打开系统安装器。首次使用时，按系统提示允许 SM 远程安装未知应用，返回后确认安装。更新包必须与当前应用包名、签名一致且版本号更高。自行签名的版本通常无法直接覆盖安装官方版。
+- **Shizuku** 为 Android 可选安装方式。先安装并启动 [Shizuku](https://shizuku.rikka.app/zh-hans/download/)（API 13 或更高），在更新弹窗中打开「使用 Shizuku 安装」，再点「下载并安装」并按提示授权。服务不可用或未授权时，可以在当前弹窗改用系统安装器，复用已校验的 APK。
+- **桌面正式版** 安装时会停止本机被控、断开连接并重启应用。请先保存远程工作，并留出下载、解压和备份空间。Linux 支持 x64、ARM64 的 AppImage 和独立目录中的解压版。Windows 支持可写本地目录中的 x64 便携版。macOS 支持 Intel 和 Apple 芯片版，请将 `sm_remote.app` 放在 `/Applications` 或 `~/Applications` 后运行。
+
+#### macOS 更新后无法开启被控
+
+macOS 根据应用的[签名身份](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)识别录屏授权。从旧的临时签名版首次迁移到固定自签名版时，系统可能要求重新授权一次。打开「本机被控 → 打开录屏设置」，在「隐私与安全性 → 屏幕与系统音频录制」（部分系统显示「屏幕录制」）中允许 `sm_remote`。如果旧条目仍显示已开启但无法录屏，移除该条目，再点「+」添加当前安装的 `sm_remote.app`。完全退出应用（包括托盘），重新打开并开启被控。
 
 ### 隐私屏与剪贴板同步
 
@@ -93,6 +106,15 @@ flutter build linux   # Windows 用 flutter build windows，macOS 用 flutter bu
 - GitHub Linux 发布包在 Ubuntu 22.04 构建，并检查所有 ELF 文件不依赖高于 `GLIBC_2.35` 的版本；低于该版本的系统无法直接运行。请勿将更新发行版（如 Arch）本地构建的产物当作通用发布包。
 - Linux 发布提供 x64 和 ARM64 的 `.tar.gz` 与 `.AppImage`。AppImage 下载后执行 `chmod +x sm_remote-linux-<架构>.AppImage`，再运行该文件；两种格式都要使用对应处理器架构的版本。
 - macOS 发布提供两个安装镜像：Intel Mac 下载 `sm_remote-macos-x64.dmg`，Apple 芯片 Mac 下载 `sm_remote-macos-arm64.dmg`。打开镜像后，将 `sm_remote.app` 拖入「应用程序」文件夹。
+- macOS 自签名版未经过 Apple 公证，首次打开时可能会被 Gatekeeper 拦截。请先[核实下载来源](https://support.apple.com/zh-cn/102445)。使用应用无需安装发布证书或更改系统的根证书信任设置。
+
+### macOS 发布签名
+
+Intel 和 Apple 芯片的发布包共用一个长期代码签名身份，保留应用标识 `dev.smremote.smRemote`。普通本地 `flutter build macos` 仍使用临时签名。发布者首次配置时按以下步骤操作，后续版本复用同一份材料。
+
+1. 已有证书时直接恢复备份。新发布者可执行 `bash tools/desktop/create-macos-certificate.sh`，生成有效期约 20 年的自签名证书。把输出的公开指纹填入 `.github/workflows/build.yml` 的 `MACOS_SELF_SIGN_IDENTITY`。脚本会拒绝覆盖已有目录。
+2. 加密备份 `~/.config/sm-remote/macos-signing/`。其中 `github.env` 包含私钥的加密 PKCS#12 数据和密码，请勿提交、分享或打印到构建日志。用已登录的 GitHub CLI 在对应仓库执行 `gh secret set -f ~/.config/sm-remote/macos-signing/github.env`，或将文件中的 `MACOS_CERTIFICATE_P12_BASE64` 和 `MACOS_CERTIFICATE_PASSWORD` 分别保存到仓库 Actions Secrets。
+3. 标签发布缺少任一 Secret 或证书与指纹不符时会失败。换证会使已安装的自签名版拒绝自动更新，并可能要求重新授权。使用 Apple Developer ID Application 的独立发布者可将 `MACOS_SELF_SIGN_IDENTITY` 设为 `''`，通过同名 Secrets 提供其证书和密码。
 
 ---
 

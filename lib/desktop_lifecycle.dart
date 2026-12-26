@@ -8,7 +8,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart' as wm;
 
+import 'app_update.dart';
 import 'host_runtime.dart';
+import 'update_download.dart';
+import 'update_unix.dart';
+import 'update_windows.dart';
 
 enum _CloseChoice { background, exit }
 
@@ -256,8 +260,36 @@ class DesktopLifecycle {
         false;
   }
 
+  Future<void> installUpdate(UpdateDownload download) async {
+    if (_dialogOpen || _exitConfirmed || (!_isMacOS && _window == null)) {
+      throw StateError('当前无法安全地重启应用，请稍后重试或手动安装。');
+    }
+    _dialogOpen = true;
+    try {
+      final package = download.file!;
+      if (Platform.isWindows) {
+        await installWindowsUpdate(package, beforeRestart: _host.stop);
+      } else {
+        await installUnixUpdate(
+          package,
+          appImage: appImagePath,
+          beforeRestart: _host.stop,
+        );
+      }
+      // The detached updater owns a staged copy and waits for this process.
+      await download.discard();
+      await _finishExit();
+    } finally {
+      _dialogOpen = false;
+    }
+  }
+
   Future<void> _stopAndExit() async {
     if (!await _stopHost()) return;
+    await _finishExit();
+  }
+
+  Future<void> _finishExit() async {
     _exitConfirmed = true;
     final window = _releaseNative();
     if (_isMacOS) {

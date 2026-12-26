@@ -14,9 +14,11 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var channel: MethodChannel? = null
     private var pending: MethodChannel.Result? = null
+    private var updates: UpdateChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        updates = UpdateChannel(this, flutterEngine.dartExecutor.binaryMessenger)
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.smremote/session").also {
             it.setMethodCallHandler { call, result ->
                 if (call.method != "connect") {
@@ -81,6 +83,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (updates?.onActivityResult(requestCode) == true) return
         if (requestCode != SESSION_REQUEST) {
             super.onActivityResult(requestCode, resultCode, data)
             return
@@ -96,6 +99,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        updates?.detach()
+        updates = null
         channel?.setMethodCallHandler(null)
         channel = null
         pending?.error("activity_detached", "连接界面已关闭", null)
