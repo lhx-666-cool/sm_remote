@@ -4,8 +4,9 @@ Copyright Sunshine contributors. Distributed under the GNU GPL version 3.
 Release and prebuilt packages:
 https://github.com/SunshineStream/Sunshine/releases/tag/v2026.914.233613
 See pins.json for the release API record, selected assets and SHA-256 digests.
-SM Remote redistributes files from these official packages without changing the
-Sunshine binaries. The SM Remote process supervisors are separate executables.
+SM Remote redistributes files from these official packages. On Linux it adjusts
+Sunshine's ELF RUNPATH for portable use and optional per-user KMS installation.
+The SM Remote process supervisors and KMS installer are separate executables.
 
 An upstream source snapshot and its LICENSE accompany this distribution.
 For the source with the separately versioned upstream build dependencies, use:

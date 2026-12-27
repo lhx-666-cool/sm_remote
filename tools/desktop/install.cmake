@@ -31,6 +31,7 @@ else()
   set(host_supervisor sm-host-supervisor)
 endif()
 if(NOT EXISTS "${host_stage}/${host_helper}"
+   OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT EXISTS "${host_stage}/sm-kms")
    OR NOT EXISTS "${host_stage}/${host_supervisor}"
    OR NOT EXISTS "${host_stage}/sm-privacy${CMAKE_EXECUTABLE_SUFFIX}"
    OR NOT EXISTS "${host_stage}/licenses/SunshineSrc-v2026.914.233613.tar.gz")

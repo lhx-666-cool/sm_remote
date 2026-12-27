@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart' show FilteringTextInputFormatter;
@@ -5,16 +6,19 @@ import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
 import 'host_settings.dart';
+import 'linux_kms.dart';
 
 class HostSettingsPage extends StatefulWidget {
   const HostSettingsPage({
     required this.initial,
     required this.running,
+    this.kms = LinuxKms.run,
     super.key,
   });
 
   final HostSettings initial;
   final bool running;
+  final Future<LinuxKms> Function(KmsAction) kms;
 
   @override
   State<HostSettingsPage> createState() => _HostSettingsPageState();
@@ -46,7 +50,78 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
   late var _privacy = widget.initial.privacyScreen;
   late var _clipboard = widget.initial.clipboardSync;
   bool _saving = false;
+  bool _authorizing = false;
+  KmsState? _kms;
+  String? _kmsError;
   String? _error;
+
+  bool get _canSave =>
+      !_saving && (_capture != 'kms' || _kms == KmsState.ready);
+
+  @override
+  void initState() {
+    super.initState();
+    if (_capture == 'kms') unawaited(_inspectKms());
+  }
+
+  Future<void> _inspectKms() async {
+    final status = await widget.kms(KmsAction.status);
+    if (mounted && _capture == 'kms' && _kms == null) {
+      setState(() => _kms = status.state);
+    }
+  }
+
+  Future<void> _changeKms(KmsAction action) async {
+    final remove = action == KmsAction.remove;
+    if (remove) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => scrollablePrompt(
+          title: const Text('撤销 KMS 授权？'),
+          content: const Text('将移除当前账户的 KMS 组件。已保存的 KMS 捕获方式会恢复为自动，配对信息不变。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('撤销'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+    }
+    setState(() {
+      _authorizing = _saving = true;
+      _kmsError = null;
+    });
+    try {
+      final status = await widget.kms(action);
+      if (!mounted) return;
+      setState(() => _kms = status.state);
+      if (remove) {
+        if (widget.initial.capture == 'kms') {
+          await widget.initial.copyWith(capture: '').save();
+        }
+        if (!mounted) return;
+        setState(
+          () => _capture = widget.initial.capture == 'kms'
+              ? ''
+              : widget.initial.capture,
+        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('已撤销 KMS 授权')));
+      }
+    } on StateError catch (error) {
+      if (mounted) setState(() => _kmsError = error.message);
+    } on Exception {
+      if (mounted) setState(() => _kmsError = '无法保存捕获方式，请重新选择并保存。');
+    } finally {
+      if (mounted) setState(() => _authorizing = _saving = false);
+    }
+  }
 
   TextStyle get _detail =>
       TextStyle(color: context.colors.muted, fontSize: 13, height: 1.5);
@@ -61,7 +136,7 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
   }
 
   Future<void> _save() async {
-    if (_saving || !validateAndReveal(_form.currentState!)) return;
+    if (!_canSave || !validateAndReveal(_form.currentState!)) return;
     final settings = widget.initial.copyWith(
       name: _name.text.trim(),
       port: int.parse(_port.text.trim()),
@@ -153,9 +228,7 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
         Icon(Icons.info_outline_rounded, size: 18, color: colors.primary),
         Expanded(
           child: Text(
-            widget.running
-                ? '保存后不会中断当前会话。停止并重新开启被控后生效。'
-                : '保存后，下次开启被控时生效。',
+            widget.running ? '保存后不会中断当前会话。停止并重新开启被控后生效。' : '保存后，下次开启被控时生效。',
             style: _detail,
           ),
         ),
@@ -171,8 +244,14 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
           child: const Text('恢复默认值'),
         ),
         FilledButton(
-          onPressed: _saving ? null : _save,
-          child: Text(_saving ? '保存中…' : '保存设置'),
+          onPressed: _canSave ? _save : null,
+          child: Text(
+            _authorizing
+                ? '等待系统授权…'
+                : _saving
+                ? '保存中…'
+                : '保存设置',
+          ),
         ),
       ],
     );
@@ -183,7 +262,13 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
         if (_error case final String error)
           Text(error, style: TextStyle(color: colors.onErrorContainer)),
         if (wide)
-          Row(spacing: 16, children: [Expanded(child: notice), actions])
+          Row(
+            spacing: 16,
+            children: [
+              Expanded(child: notice),
+              actions,
+            ],
+          )
         else
           actions,
       ],
@@ -344,17 +429,68 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
     ),
   ]);
 
+  Widget _kmsControls() {
+    final installed =
+        _kms == KmsState.ready ||
+        _kms == KmsState.outdated ||
+        _kms == KmsState.blocked;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 6,
+      children: [
+        Text(switch (_kms) {
+          null => '正在检查 KMS 授权…',
+          KmsState.absent => '首次使用需管理员授权。仅为当前账户安装内置 Sunshine，并授予它 CAP_SYS_ADMIN 权限以直接读取显示画面。此权限范围较广，请确认安装包来源可信。',
+          KmsState.ready => '当前账户已授权 KMS。保存后，下次开启被控时直接读取显示画面。',
+          KmsState.outdated => 'KMS 组件已过期或不完整。请重新授权安装当前版本。',
+          KmsState.blocked => '系统限制了 KMS 权限。请检查 /opt 挂载选项和应用沙箱限制。',
+          KmsState.unavailable => '无法使用内置 KMS 组件。请检查安装包完整性，或将捕获方式改为自动。',
+        }, style: _detail),
+        if (_kmsError case final message?)
+          Text(message, style: TextStyle(color: context.colors.error)),
+        if (installed && widget.running)
+          Text('请先关闭被控，再更新或撤销 KMS 授权。', style: _detail)
+        else
+          Wrap(
+            spacing: 8,
+            children: [
+              if (_kms == KmsState.absent || _kms == KmsState.outdated)
+                OutlinedButton.icon(
+                  onPressed: _saving
+                      ? null
+                      : () => _changeKms(KmsAction.install),
+                  icon: const Icon(
+                    Icons.admin_panel_settings_outlined,
+                    size: 18,
+                  ),
+                  label: Text(
+                    _kms == KmsState.outdated ? '更新并授权 KMS' : '安装并授权 KMS',
+                  ),
+                ),
+              if (installed)
+                TextButton(
+                  onPressed: _saving
+                      ? null
+                      : () => _changeKms(KmsAction.remove),
+                  child: const Text('撤销 KMS 授权'),
+                ),
+            ],
+          ),
+      ],
+    );
+  }
+
   Widget _video() => _section('画面与编码', Icons.monitor_outlined, [
     if (_captureOptions.length > 1)
-      _choices(
-        '捕获方式',
-        _capture,
-        _captureOptions,
-        (value) => setState(() => _capture = value),
-        help: _capture == 'kms'
-            ? 'DRM 直接捕获需要 CAP_SYS_ADMIN 权限。'
-            : '不确定时使用自动选择。',
-      ),
+      _choices('捕获方式', _capture, _captureOptions, (value) {
+        setState(() {
+          _capture = value;
+          _kms = null;
+          _kmsError = null;
+        });
+        if (value == 'kms') unawaited(_inspectKms());
+      }, help: _capture == 'kms' ? null : '不确定时使用自动选择。'),
+    if (_capture == 'kms') _kmsControls(),
     _text(
       '首选显示器标识',
       _output,
@@ -383,18 +519,9 @@ class _HostSettingsPageState extends State<HostSettingsPage> {
   ]);
 
   Widget _input() => _section('声音与输入', Icons.volume_up_outlined, [
-    _toggle(
-      '向控制端传输声音',
-      _audio,
-      (value) => setState(() => _audio = value),
-    ),
+    _toggle('向控制端传输声音', _audio, (value) => setState(() => _audio = value)),
     if (_audio)
-      _text(
-        '音频设备名称',
-        _sink,
-        hint: '留空使用系统默认设备',
-        help: '只有需要指定音频设备时才填写。',
-      ),
+      _text('音频设备名称', _sink, hint: '留空使用系统默认设备', help: '只有需要指定音频设备时才填写。'),
     Divider(height: 1, color: context.colors.outlineVariant),
     _toggle('允许远程键盘', _keyboard, (value) => setState(() => _keyboard = value)),
     _toggle('允许远程鼠标和触控', _mouse, (value) => setState(() => _mouse = value)),

@@ -108,7 +108,7 @@ class HostSettings {
       'kwin': 'KDE Wayland（KWin）',
       'wlr': 'wlroots Wayland',
       'x11': 'X11',
-      'kms': 'KMS（DRM 直接捕获，需 CAP_SYS_ADMIN）',
+      'kms': 'KMS（DRM 直接捕获）',
       'nvfbc': 'NVIDIA NvFBC（X11）',
     },
     if (Platform.isWindows) ...{'ddx': 'DirectX 桌面复制', 'wgc': 'Windows 图形捕获'},

@@ -32,6 +32,7 @@
 
 1. **开启被控端**。在被控电脑上打开 **SM 远程**，进入「本机被控」点击「开启被控」，记录局域网 IP 与端口（默认 `47989`）。开启「开机自启」后，登录系统时会自动启动应用并开启被控。「打开应用时自动开启被控」也适用于手动打开应用。
    - 被控端默认使用电脑的主机名。点击名称旁的铅笔可修改，留空恢复默认名称。运行中可选「仅保存」或「保存并重启被控」。重启会断开当前会话。新名称在被控服务重新启动后生效，控制端刷新时会保留自定义备注。
+   - 被控运行中若 Sunshine 意外退出，SM 远程会按原配置自动重启，后台运行时也有效。每次重试前分别等待 2、5、15、30、60 秒，稳定运行 2 分钟后重置次数。恢复后请从控制端重新连接。点击「停止被控」可取消恢复。连续 5 次重启仍无法稳定运行时，可在「本机被控」查看报错和运行日志，排查后重新开启。
    - Linux AppImage 请放在固定位置。如果旧版自启项指向临时挂载目录，手动打开新版一次即可修复。
 2. **添加设备**：在控制端点击「添加设备」，等待自动扫描发现局域网主机，或手动输入主机 IP / 主机名及端口。
    - 在控制端选中设备，点击名称旁的铅笔即可改名，离线也能操作。新名称只在当前控制端显示。选择「跟随被控端名称」可恢复自动同步。
@@ -62,6 +63,14 @@ macOS 根据应用的[签名身份](https://developer.apple.com/documentation/te
 2. 进入控制会话，桌面端点串流工具栏「更多」，Android 点「操作 → 安全与声音」。两项功能可单独开关，切换仅观看、断开或重连时关闭。网络异常时隐私屏会在心跳超时后释放。
 3. **隐私屏只遮挡显示，不锁键鼠**。Linux 支持 X11（RandR Gamma）及支持 ICC 的 KDE Plasma Wayland SDR 桌面（需要 `kscreen-doctor`），Windows 需支持排除捕获的桌面合成器，macOS 需支持显示器色彩转换。录屏方式、显卡、HDR、系统安全桌面和显示器热插拔都可能影响遮挡效果。首次使用务必在本机核实遮挡和远端画面，不能代替锁屏。
 4. **剪贴板同步不是模拟粘贴**：开启后新复制的非空纯文本（UTF-8 最多 64 KiB）会写入另一端剪贴板，按常规方式粘贴。图片、文件和历史内容不传输。Android 需要前台焦点，Wayland 后台访问受桌面限制（KDE 可使用 Klipper）。仅对可信配对设备开放，复制密码等敏感信息前请关闭。原有「发送手机剪贴板」和「粘贴剪贴板」仍可用于一次性输入。
+
+### Linux 使用 KMS 直接捕获
+
+AppImage 和 `.tar.gz` 解压版均自带 Sunshine。进入「本机被控 → 被控设置 → 画面与编码」，将「捕获方式」改为「KMS（DRM 直接捕获）」，点击「安装并授权 KMS」，通过系统认证后保存设置。被控已运行时请关闭再开启。连接后可在被控日志中查找 `Screencasting with KMS` 确认实际使用的捕获方式。
+
+- 安装需要桌面认证代理和 `pkexec`。系统在 `/opt/sm-remote-kms/<UID>` 中为当前账户安装经过校验的内置组件，只给其中的 Sunshine 授予 `CAP_SYS_ADMIN` 文件能力。该权限允许直接读取显示画面，请只对可信的发行包授权。
+- 开机自启不会请求管理员权限。内置组件变化后，在相同位置点击「更新并授权 KMS」。自动捕获在授权可用时也会探测 KMS。强制选择 KMS 时，权限或显卡驱动不支持会提示错误，可改回自动捕获。
+- 要移除组件，先关闭被控，在捕获方式中选择 KMS，点击「撤销 KMS 授权」。原有配对、被控设置和日志保留。
 
 ### Linux 从 SSH 启动
 
@@ -102,7 +111,7 @@ flutter build linux   # Windows 用 flutter build windows，macOS 用 flutter bu
 ```
 
 - 每次执行 `flutter clean` 清理 `build/` 后需重新运行两步 `*_stage.py`（若本地已有 `build/*-downloads` 缓存可追加 `--offline`）。
-- 从旧版源码升级后请重新运行两步 `*_stage.py`，以包含新版会话工具和隐私屏组件。Linux 构建另需 XCB、Xau、XRandR 和 Little CMS 2 开发包（Debian/Ubuntu：`libxcb1-dev libxau-dev libxrandr-dev liblcms2-dev`）。
+- 从旧版源码升级后请重新运行两步 `*_stage.py`，以包含新版会话工具、隐私屏和 KMS 组件。Linux 构建另需 `patchelf` 和 XCB、Xau、XRandR、Little CMS 2、libcap、ACL 开发包（Debian/Ubuntu 可安装 `patchelf libxcb1-dev libxau-dev libxrandr-dev liblcms2-dev libcap-dev libacl1-dev`）。
 - Linux 和 Windows 分发时请保留完整输出目录：Linux 运行目录中的 `sm_remote`，Windows 运行 `sm_remote.exe`，macOS 运行完整的 `sm_remote.app`。
 - GitHub Linux 发布包在 Ubuntu 22.04 构建，并检查所有 ELF 文件不依赖高于 `GLIBC_2.35` 的版本；低于该版本的系统无法直接运行。请勿将更新发行版（如 Arch）本地构建的产物当作通用发布包。
 - Linux 发布提供 x64 和 ARM64 的 `.tar.gz` 与 `.AppImage`。AppImage 下载后执行 `chmod +x sm_remote-linux-<架构>.AppImage`，再运行该文件；两种格式都要使用对应处理器架构的版本。

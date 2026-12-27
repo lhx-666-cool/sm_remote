@@ -11,6 +11,7 @@ import argparse
 from collections import deque
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import platform
@@ -31,6 +32,14 @@ REPO = 'SunshineStream/Sunshine'
 SOURCE = f'SunshineSrc-{TAG}.tar.gz'
 
 
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1 << 20), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def fetch(args, name, url, expected, *, asset=False):
     path = args.cache.resolve() / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -48,11 +57,7 @@ def fetch(args, name, url, expected, *, asset=False):
                 candidate = Path(tmp.name)
                 with urllib.request.urlopen(request, timeout=90) as response:
                     shutil.copyfileobj(response, tmp)
-        digest = hashlib.sha256()
-        with candidate.open('rb') as stream:
-            for block in iter(lambda: stream.read(1 << 20), b''):
-                digest.update(block)
-        if digest.hexdigest() != expected:
+        if sha256_file(candidate) != expected:
             raise RuntimeError(f'SHA-256 mismatch for {name}. Remove the invalid cache entry and retry.')
         if candidate != path:
             candidate.replace(path)
@@ -93,6 +98,38 @@ def run(*argv, cwd):
     subprocess.run(cmd, cwd=cwd, check=True)
 
 
+def build_kms_installer(work, stage):
+    # File capabilities put the loader in secure mode. Reserve room for the
+    # absolute, root-owned library path without shipping a second ELF image.
+    host = stage / 'usr/bin/sunshine'
+    runpath = '$ORIGIN/../lib'.ljust(80, '/')
+    run('patchelf', '--set-rpath', runpath, host, cwd=work)
+    with host.open('rb') as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        offset = image.find(runpath.encode() + b'\0')
+        if offset < 0 or image.rfind(runpath.encode() + b'\0') != offset:
+            raise RuntimeError('Cannot locate the private Sunshine library path')
+
+    # These names, lengths and digests come only from the verified release.
+    # The privileged installer never unpacks an archive or accepts input paths.
+    files = []
+    for path in sorted((stage / 'usr').rglob('*')):
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise RuntimeError(f'Unexpected Sunshine file type: {path}')
+        if path.is_file():
+            name = json.dumps(path.relative_to(stage).as_posix())
+            files.append(f'    {{{name}, {path.stat().st_size}, "{sha256_file(path)}"}},\n')
+    entries = ''.join(files)
+    version = hashlib.sha256(entries.encode()).hexdigest()
+    (work / 'kms_files.h').write_text(
+        f'constexpr auto library_offset = {offset};\n'
+        f'constexpr auto library_capacity = {len(runpath)};\n'
+        f'constexpr auto version = "{version}";\n'
+        'constexpr Component components[] = {\n' + entries + '};\n', encoding='utf-8')
+    flags = subprocess.check_output(['pkg-config', '--cflags', '--libs', 'glib-2.0'], text=True).split()
+    run(os.environ.get('CXX', 'c++'), '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
+        '-I', work, SUPPORT / 'kms_linux.cpp', '-o', stage / 'sm-kms', *flags, '-lcap', '-lacl', cwd=work)
+
+
 def stage_linux(package, work, stage, licenses):
     image = work / 'Sunshine.AppImage'
     shutil.copyfile(package, image)
@@ -107,6 +144,7 @@ def stage_linux(package, work, stage, licenses):
         path = share / folder
         if path.is_dir():
             shutil.rmtree(path)
+    build_kms_installer(work, stage)
     run(os.environ.get('CC', 'cc'), '-std=c99', '-O2', '-Wall', '-Wextra',
         SUPPORT / 'supervise_posix.c', '-o', stage / 'sm-host-supervisor', cwd=work)
     flags = subprocess.check_output(['pkg-config', '--cflags', '--libs', 'glib-2.0',

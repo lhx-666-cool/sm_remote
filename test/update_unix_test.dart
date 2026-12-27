@@ -125,6 +125,9 @@ int main(void) { $body }
         await file.parent.create(recursive: true);
         await file.writeAsString(version);
       }
+      if (version == 'new') {
+        await newApp.copy('${dir.path}/libexec/sunshine/sm-kms');
+      }
     }
 
     setUp(() async {
@@ -228,6 +231,26 @@ int main(void) { $body }
           .writeAsString('');
       await expectLater(
         run(beforeRestart: () async => fail('incomplete bundle')),
+        throwsStateError,
+      );
+      await checkVersion('old');
+    });
+
+    test('rejects a release missing the KMS installer before shutdown', () async {
+      await bundle(release, newApp, 'new');
+      await File('${release.path}/libexec/sunshine/sm-kms').delete();
+      await expectLater(
+        run(beforeRestart: () async => fail('incomplete bundle')),
+        throwsStateError,
+      );
+      await checkVersion('old');
+    });
+
+    test('rejects a corrupt KMS installer before shutdown', () async {
+      await bundle(release, newApp, 'new');
+      await File('${release.path}/libexec/sunshine/sm-kms').writeAsString('broken');
+      await expectLater(
+        run(beforeRestart: () async => fail('invalid KMS installer')),
         throwsStateError,
       );
       await checkVersion('old');

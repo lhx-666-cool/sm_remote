@@ -129,3 +129,9 @@ endif()
 
 set(DESKTOP_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
 include("${CMAKE_CURRENT_SOURCE_DIR}/../tools/desktop/install.cmake")
+
+set(kms_installer "${host_stage}/sm-kms")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${kms_installer}")
+file(SHA256 "${kms_installer}" kms_sha256)
+target_compile_definitions(${BINARY_NAME} PRIVATE SM_KMS_SHA256="${kms_sha256}")
+target_link_options(${BINARY_NAME} PRIVATE "-Wl,--export-dynamic-symbol=sm_kms_installer_fd")

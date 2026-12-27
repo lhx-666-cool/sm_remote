@@ -1,4 +1,7 @@
 // SM Remote launcher. Dart owns the write end of stdin; EOF also covers app crashes.
+#ifdef __linux__
+#define _GNU_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <fcntl.h>
@@ -6,11 +9,35 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/prctl.h>
+#include <sys/syscall.h>
+
+// Executing a file with capabilities clears PDEATHSIG. Watch the supervisor
+// and Sunshine by identity so a forced launcher exit cannot orphan a host or
+// signal a recycled PID. The watcher exits as soon as either process dies.
+static int watch_kms_host(pid_t supervisor) {
+    int owner = syscall(SYS_pidfd_open, supervisor, 0);
+    int host = syscall(SYS_pidfd_open, getpid(), 0);
+    if (owner < 0 || host < 0 || getppid() != supervisor) return -1;
+    pid_t watcher = fork();
+    if (watcher == 0) {
+        close(STDIN_FILENO);
+        close(STDOUT_FILENO);
+        close(STDERR_FILENO);
+        struct pollfd fds[] = {{owner, POLLIN, 0}, {host, POLLIN, 0}};
+        while (poll(fds, 2, -1) < 0 && errno == EINTR) { }
+        if (!fds[1].revents) syscall(SYS_pidfd_send_signal, host, SIGKILL, NULL, 0);
+        _exit(0);
+    }
+    close(owner);
+    close(host);
+    return watcher < 0 ? -1 : 0;
+}
 #endif
 
 static volatile sig_atomic_t stopping;
@@ -40,6 +67,13 @@ int main(int argc, char **argv) {
         // If the supervisor itself is forcibly killed, Sunshine still exits.
         if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0 || getppid() != supervisor)
             _exit(126);
+        if (strcmp(argv[1], "--kms") == 0) {
+            if (argc != 3 || watch_kms_host(supervisor) < 0) {
+                fputs("Fatal: KMS requires Linux pidfd support\n", stderr);
+                _exit(126);
+            }
+            ++argv;
+        }
 #else
         (void) supervisor;
 #endif

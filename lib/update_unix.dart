@@ -255,6 +255,8 @@ Future<void> _extractBundle(
     '--no-same-permissions',
     '--no-overwrite-dir',
   ], '无法解压 Linux 更新包');
+  // Older installations predate the bundled KMS installer.
+  await _verifyElf(File('${next.path}/libexec/sunshine/sm-kms'));
   for (final dir in [root, next]) {
     await _verifyElf(File('${dir.path}/sm_remote'));
     for (final file in const [

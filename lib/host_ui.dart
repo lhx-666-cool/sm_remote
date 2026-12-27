@@ -35,6 +35,7 @@ class _HostPageState extends State<HostPage> {
   bool _revoking = false;
 
   HostRuntime get _host => widget.runtime;
+  bool get _hosting => _host.running || _host.recoveryAttempt != null;
 
   TextStyle get _detail =>
       TextStyle(color: context.colors.muted, fontSize: 13, height: 1.5);
@@ -74,6 +75,7 @@ class _HostPageState extends State<HostPage> {
     if (!mounted) return;
     setState(() {
       if (!_host.running) {
+        if (_host.recoveryAttempt != null) _error = null;
         _refreshing = null;
         _requests = [];
         _clients = [];
@@ -155,7 +157,7 @@ class _HostPageState extends State<HostPage> {
   Future<void> _renameHost() => _action(() async {
     final form = GlobalKey<FormState>();
     var name = _settings.name;
-    final running = _host.running;
+    final running = _hosting;
     final restart = await showDialog<bool>(
       context: context,
       builder: (dialog) {
@@ -216,10 +218,10 @@ class _HostPageState extends State<HostPage> {
       if (!mounted) return;
       setState(() => _settings = next);
     }
-    if (restart && _host.running) {
+    if (restart && _hosting) {
       await _host.stop();
       await _host.start();
-    } else if (changed && _host.running) {
+    } else if (changed && _hosting) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('名称已保存，重启被控后生效')),
       );
@@ -232,7 +234,7 @@ class _HostPageState extends State<HostPage> {
     final saved = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) =>
-            HostSettingsPage(initial: settings, running: _host.running),
+            HostSettingsPage(initial: settings, running: _hosting),
       ),
     );
     await _loadSettings();
@@ -256,7 +258,7 @@ class _HostPageState extends State<HostPage> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          _host.running ? '已添加「${added.name}」，重启被控后生效' : '已添加「${added.name}」',
+          _hosting ? '已添加「${added.name}」，重启被控后生效' : '已添加「${added.name}」',
         ),
       ),
     );
@@ -447,7 +449,8 @@ class _HostPageState extends State<HostPage> {
         spacing: 16,
         children: [
           _overview(horizontal: width >= 680 * scale),
-          if ((_error ?? _host.lastError) case final String error)
+          if (_host.lastError case final String error) _errorPanel(error),
+          if (_error case final String error when error != _host.lastError)
             _errorPanel(error),
           if (_host.running && _requests.isNotEmpty) _requestsPanel(),
           if (wide)
@@ -481,8 +484,14 @@ class _HostPageState extends State<HostPage> {
     final colors = context.colors;
     final detail = _detail;
     final running = _host.running;
-    final name = running ? _host.displayName : _settings.displayName;
-    final statusColor = running ? colors.success : colors.muted;
+    final attempt = _host.recoveryAttempt;
+    final active = _hosting;
+    final name = active ? _host.displayName : _settings.displayName;
+    final (status, statusColor) = switch ((running, attempt)) {
+      (true, _) => ('运行中', colors.success),
+      (false, null) => ('已关闭', colors.muted),
+      _ => ('自动恢复中', colors.primary),
+    };
     final identity = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -517,10 +526,10 @@ class _HostPageState extends State<HostPage> {
               spacing: 6,
               children: [
                 Icon(Icons.circle, size: 8, color: statusColor),
-                Text(running ? '运行中' : '已关闭', style: detail.copyWith(color: statusColor)),
+                Text(status, style: detail.copyWith(color: statusColor)),
               ],
             ),
-            Text('端口 ${running ? _host.port : _settings.port}', style: detail),
+            Text('端口 ${active ? _host.port : _settings.port}', style: detail),
           ],
         ),
       ],
@@ -530,14 +539,14 @@ class _HostPageState extends State<HostPage> {
       runSpacing: 6,
       children: [
         FilledButton.icon(
-          style: running ? _dangerButton(colors) : null,
+          style: active ? _dangerButton(colors) : null,
           onPressed: _busy
               ? null
-              : () => _action(running ? _host.stop : _host.start),
+              : () => _action(active ? _host.stop : _host.start),
           icon: Icon(
-            running ? Icons.stop_circle_outlined : Icons.play_circle_outline,
+            active ? Icons.stop_circle_outlined : Icons.play_circle_outline,
           ),
-          label: Text(_busy ? '处理中…' : running ? '停止被控' : '开启被控'),
+          label: Text(_busy ? '处理中…' : active ? '停止被控' : '开启被控'),
         ),
         OutlinedButton.icon(
           onPressed: _busy ? null : _openSettings,
@@ -585,7 +594,9 @@ class _HostPageState extends State<HostPage> {
                 ],
               ),
             Text(
-              '开启后，同一局域网内的控制端可自动发现本机或通过 IP 地址连接。首次连接需在此确认四位配对码，退出应用会停止被控。',
+              attempt == null
+                  ? '开启后，同一局域网内的控制端可自动发现本机或通过 IP 地址连接。首次连接需在此确认四位配对码，退出应用会停止被控。'
+                  : 'Sunshine 意外退出，正在尝试重启（$attempt/${_host.recoveryLimit}）。恢复后，请从控制端重新连接。',
               style: detail,
             ),
           ],

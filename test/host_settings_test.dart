@@ -47,6 +47,36 @@ class _RunningHost extends HostRuntime {
   }
 }
 
+class _RecoveringHost extends _RunningHost {
+  _RecoveringHost() {
+    running = false;
+  }
+
+  @override
+  int? recoveryAttempt = 2;
+
+  @override
+  String? lastError;
+
+  void failRecovery() {
+    recoveryAttempt = null;
+    lastError = '无法监听 TCP 47989';
+    notifyListeners();
+  }
+
+  @override
+  Future<void> start() {
+    lastError = null;
+    return super.start();
+  }
+
+  @override
+  Future<void> stop() {
+    recoveryAttempt = null;
+    return super.stop();
+  }
+}
+
 class _UpdatedMacHost extends _RunningHost {
   _UpdatedMacHost() {
     running = false;
@@ -121,6 +151,45 @@ void main() {
     expect(find.text('HTTP 48989'), findsOneWidget);
     expect(find.text('会话工具 TCP 48991'), findsOneWidget);
   });
+  testWidgets('a recovering host can be stopped without launching a second host', (
+    tester,
+  ) async {
+    final host = _RecoveringHost();
+    addTearDown(host.dispose);
+    await tester.binding.setSurfaceSize(const Size(360, 740));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MaterialApp(home: HostPage(runtime: host)));
+    await tester.pumpAndSettle();
+    expect(find.text('自动恢复中'), findsOneWidget);
+    expect(find.textContaining('2/${host.recoveryLimit}'), findsOneWidget);
+    expect(find.text('开启被控'), findsNothing);
+    await tester.tap(find.text('停止被控'));
+    await tester.pumpAndSettle();
+    expect(find.text('已关闭'), findsOneWidget);
+    expect(find.text('开启被控'), findsOneWidget);
+    expect(host.running, isFalse);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('recovery failure keeps the port fix and allows manual restart', (
+    tester,
+  ) async {
+    final host = _RecoveringHost();
+    addTearDown(host.dispose);
+    await tester.pumpWidget(MaterialApp(home: HostPage(runtime: host)));
+    await tester.pumpAndSettle();
+    expect(find.text('输入配对码'), findsNothing);
+    host.failRecovery();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('无法监听 TCP 47989'), findsOneWidget);
+    expect(find.text('去修改被控端口'), findsOneWidget);
+    await tester.tap(find.text('开启被控'));
+    await tester.pumpAndSettle();
+    expect(find.text('运行中'), findsOneWidget);
+    expect(find.text('去修改被控端口'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('a previously saved name takes effect on explicit restart', (
     tester,
   ) async {

@@ -6,7 +6,9 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
+import 'host_recovery.dart';
 import 'host_settings.dart';
+import 'linux_kms.dart';
 import 'session_tools.dart';
 
 class HostPeer {
@@ -45,7 +47,13 @@ class HostRuntime extends ChangeNotifier {
   // Sunshine checks CGPreflightScreenCaptureAccess in the actual capture
   // process on each start. A separate permission cache can outlive its grant.
   @visibleForTesting
-  static String? captureFailure(String output) {
+  static String? captureFailure(String output, {bool kms = false}) {
+    if (kms && output.contains('KMS requires Linux pidfd support')) {
+      return '当前系统不支持安全管理 KMS 进程，请检查 Linux 内核版本和沙箱限制。';
+    }
+    if (kms && output.contains('Unable to initialize capture method')) {
+      return 'KMS 无法读取显示器。请检查显卡驱动、当前桌面的 DRM 设备访问权限，或将捕获方式改为自动。';
+    }
     if (output.contains('No screen capture permission!')) {
       return screenRecordingDenied;
     }
@@ -55,6 +63,7 @@ class HostRuntime extends ChangeNotifier {
     return null;
   }
 
+  final _recovery = HostRecovery();
   _HostProcess? _host;
   Future<void>? _starting;
   Future<void>? _stopping;
@@ -64,8 +73,11 @@ class HostRuntime extends ChangeNotifier {
   bool _disposed = false;
   bool _wanted = false;
   String? _lastError;
+  String? _lastExit;
 
   bool get running => _ready;
+  int? get recoveryAttempt => _recovery.attempt;
+  int get recoveryLimit => _recovery.limit;
   int get port => _activeSettings.port;
   String get displayName => _activeSettings.displayName;
   bool get privacyActive => _host?.tools?.privacyActive ?? false;
@@ -77,17 +89,20 @@ class HostRuntime extends ChangeNotifier {
     final stopping = _stopping;
     if (stopping != null) await stopping;
     if (_disposed) throw StateError('主机控制器已关闭');
-    if (_ready) return;
+    if (_ready || recoveryAttempt != null) return;
     final starting = _starting;
     if (starting != null) return starting;
     _wanted = true;
     _lastError = null;
-    final task = _start();
+    return _trackStart(_start());
+  }
+
+  Future<void> _trackStart(Future<void> task) async {
     _starting = task;
     try {
       await task;
     } finally {
-      _starting = null;
+      if (identical(_starting, task)) _starting = null;
     }
   }
 
@@ -111,10 +126,31 @@ class HostRuntime extends ChangeNotifier {
       } on FileSystemException {
         throw StateError('另一个 SM 远程实例正在管理主机');
       }
-      // Check again under the lock before touching our instance's state.
+      await _launch(bundle, data);
+    } catch (error) {
+      await _release();
+      if (_wanted) {
+        _wanted = false;
+        _lastError = _startError(error);
+        _notify();
+      }
+      rethrow;
+    }
+  }
+
+  static String _startError(Object error) =>
+      error is StateError ? error.message : '无法启动 Sunshine：$error';
+
+  // Keep the instance lock and the settings that were active when hosting
+  // started. Pending settings only take effect on an explicit stop/start.
+  Future<void> _launch(_HostBundle bundle, Directory data) async {
+    final settings = _activeSettings;
+    final basePort = settings.port;
+    try {
+      _checkWanted();
       await _checkPorts(basePort);
       _checkWanted();
-      final launch = await bundle.prepare(data);
+      final launch = await bundle.prepare(data, settings.capture);
       final password = _randomSecret(32);
       final salt = _randomSecret(16);
       const username = 'sm-remote';
@@ -151,7 +187,7 @@ install_steam_audio_drivers = disabled
       _checkWanted();
       final process = await Process.start(
         bundle.launcher.path,
-        [launch.executable.path],
+        [if (launch.privilegedHost) '--kms', launch.executable.path],
         workingDirectory: launch.workingDirectory.path,
         environment: launch.environment,
         includeParentEnvironment: false,
@@ -160,13 +196,9 @@ install_steam_audio_drivers = disabled
         process,
         'Basic ${base64.encode(utf8.encode('$username:$password'))}',
         basePort,
+        kms: settings.capture == 'kms',
       );
       _host = host;
-      unawaited(host.exited.then((code) async {
-        if (!identical(_host, host) || !_ready || !_wanted) return;
-        _lastError = host.exitMessage(code);
-        await stop();
-      }));
       final stopwatch = Stopwatch()..start();
       final certificate = _file(launch.state, 'server.crt');
       while (stopwatch.elapsed < const Duration(seconds: 30)) {
@@ -214,6 +246,18 @@ install_steam_audio_drivers = disabled
                 if (host.exitCode != null) throw StateError(host.exitMessage(host.exitCode!));
               }
               _ready = true;
+              _lastError = null;
+              _recovery.ready();
+              // An unrequested exit can also have status zero. Register only
+              // after the API, streaming ports and session tools are ready.
+              unawaited(host.exited.then((code) {
+                if (!identical(_host, host) || !_ready || !_wanted) return;
+                _ready = false;
+                final reason = host.exitMessage(code);
+                // Sunshine rotates its log when the replacement starts.
+                _lastExit = '[${DateTime.now()}] 最近一次意外退出：$reason';
+                unawaited(_trackStart(_recover(bundle, data, reason)));
+              }));
               _notify();
               return;
             }
@@ -230,15 +274,43 @@ install_steam_audio_drivers = disabled
         await Future<void>.delayed(const Duration(milliseconds: 200));
       }
       throw StateError('Sunshine 主机启动超时${host.diagnostic}');
-    } catch (error) {
-      await _release();
-      if (_wanted) {
-        _wanted = false;
-        _lastError = error is StateError ? error.message : '无法启动 Sunshine：$error';
-        _notify();
-      }
+    } catch (_) {
+      await _closeHost();
       rethrow;
     }
+  }
+
+  Future<void> _recover(_HostBundle bundle, Directory data, String reason) async {
+    while (_wanted && reason != screenRecordingDenied) {
+      final retry = _recovery.schedule();
+      if (retry == null) break;
+      _notify();
+      // Start the delay while old API and privacy/clipboard sessions close.
+      // Never start another instance if cleanup itself failed.
+      if (_host != null) {
+        try {
+          await _closeHost();
+        } catch (error) {
+          if (!_wanted) return;
+          _lastError = '无法关闭上一次被控会话，已停止自动恢复。\n$error';
+          unawaited(stop());
+          return;
+        }
+      }
+      if (!await retry || !_wanted) return;
+      try {
+        await _launch(bundle, data);
+        return;
+      } catch (error) {
+        reason = _startError(error);
+      }
+    }
+    if (!_wanted) return;
+    _lastError = reason == screenRecordingDenied
+        ? reason
+        : 'Sunshine 已尝试重启 $recoveryLimit 次，仍未稳定运行。请检查运行日志后重新开启被控。\n$reason';
+    // stop() waits for this task before releasing the instance lock.
+    unawaited(stop());
   }
 
   void _checkWanted() {
@@ -249,6 +321,7 @@ install_steam_audio_drivers = disabled
     final stopping = _stopping;
     if (stopping != null) return stopping;
     _wanted = false;
+    _recovery.cancel();
     final task = Future<void>.microtask(_stop);
     _stopping = task;
     try {
@@ -259,9 +332,8 @@ install_steam_audio_drivers = disabled
   }
 
   Future<void> _stop() async {
-    final wasRunning = _ready;
     _ready = false;
-    if (wasRunning) _notify();
+    _notify();
     final starting = _starting;
     if (starting != null) {
       _host?.requestStop();
@@ -274,11 +346,15 @@ install_steam_audio_drivers = disabled
     await _release();
   }
 
-  Future<void> _release() async {
+  Future<void> _closeHost() async {
     final host = _host;
     _host = null;
+    if (host != null) await host.shutdown();
+  }
+
+  Future<void> _release() async {
     try {
-      if (host != null) await host.shutdown();
+      await _closeHost();
     } finally {
       final lock = _lock;
       _lock = null;
@@ -438,8 +514,14 @@ install_steam_audio_drivers = disabled
       final bundle = _HostBundle.locate();
       final launch = bundle.stateDirectory(data);
       final log = _file(launch, 'sunshine.log');
-      if (!await log.exists()) return '暂无运行日志';
-      return await readTailText(log, maxChars: maxChars);
+      final exit = _lastExit;
+      if (exit != null && exit.length + 2 >= maxChars) {
+        return exit.substring(0, min(maxChars, exit.length));
+      }
+      if (!await log.exists()) return exit ?? '暂无运行日志';
+      if (exit == null) return await readTailText(log, maxChars: maxChars);
+      final tail = await readTailText(log, maxChars: maxChars - exit.length - 2);
+      return '$tail\n\n$exit';
     } on Exception catch (error) {
       return '无法读取运行日志：$error';
     }
@@ -497,7 +579,7 @@ class _HostBundle {
   factory _HostBundle.locate() {
     final parent = File(Platform.resolvedExecutable).parent;
     if (Platform.isLinux || Platform.isWindows) {
-      final root = _directory(parent, 'libexec/sunshine');
+      final root = Platform.isLinux ? LinuxKms.bundle : _directory(parent, 'libexec/sunshine');
       return Platform.isLinux
           ? _HostBundle(root, _file(root, 'sm-host-supervisor'), _file(root, 'usr/bin/sunshine'))
           : _HostBundle(root, _file(root, 'sm-host-supervisor.exe'), _file(root, 'sunshine.exe'));
@@ -516,15 +598,24 @@ class _HostBundle {
     return _directory(data, 'portable/config');
   }
 
-  Future<_Launch> prepare(Directory data) async {
+  Future<_Launch> prepare(Directory data, String capture) async {
     final env = Map<String, String>.of(Platform.environment);
     if (Platform.isLinux) {
       env['CONFIGURATION_DIRECTORY'] = data.path;
       env['SUNSHINE_MIGRATE_CONFIG'] = '0';
-      env['LD_LIBRARY_PATH'] = _directory(root, 'usr/lib').path;
       env.remove('QT_PLUGIN_PATH');
       env.remove('QT_QPA_PLATFORM_PLUGIN_PATH');
-      return _Launch(executable, root, await _directory(data, 'sunshine').create(), env);
+      final state = await stateDirectory(data).create();
+      if (capture.isEmpty || capture == 'kms') {
+        final kms = (await LinuxKms.run(KmsAction.status)).forCapture(capture);
+        if (kms != null) {
+          env.remove('LD_LIBRARY_PATH');
+          env.remove('LD_PRELOAD');
+          return _Launch(_file(kms, 'usr/bin/sunshine'), kms, state, env, privilegedHost: true);
+        }
+      }
+      env['LD_LIBRARY_PATH'] = _directory(root, 'usr/lib').path;
+      return _Launch(executable, root, state, env);
     }
     if (Platform.isMacOS) {
       env['HOME'] = data.path;
@@ -562,7 +653,10 @@ class _HostBundle {
 }
 
 class _Launch {
-  const _Launch(this.executable, this.workingDirectory, this.state, this.environment);
+  const _Launch(this.executable, this.workingDirectory, this.state, this.environment,
+      {this.privilegedHost = false});
+
+  final bool privilegedHost;
 
   final File executable;
   final Directory workingDirectory;
@@ -571,7 +665,7 @@ class _Launch {
 }
 
 class _HostProcess {
-  _HostProcess(this.process, this.authorization, this.basePort) {
+  _HostProcess(this.process, this.authorization, this.basePort, {required this.kms}) {
     final output = process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
@@ -590,8 +684,8 @@ class _HostProcess {
         });
     final errors = process.stderr.transform(const Utf8Decoder(allowMalformed: true)).listen(_record);
     unawaited(process.stdin.done.then<void>((_) {}, onError: (Object _) {}));
-    // macOS may deliver the exit code before Sunshine's permission diagnostic.
-    final logs = Platform.isMacOS
+    // The exit code can arrive before the capture diagnostic on the pipes.
+    final logs = Platform.isMacOS || kms
         ? Future.wait([output.asFuture<void>(), errors.asFuture<void>()])
         : null;
     exited = process.exitCode.then((code) async {
@@ -605,6 +699,7 @@ class _HostProcess {
 
   final Process process;
   final String authorization;
+  final bool kms;
   final int basePort;
   late final Future<int> exited;
   HttpClient? api;
@@ -624,7 +719,7 @@ class _HostProcess {
   void _record(String data) {
     _output += data;
     if (_captureError != HostRuntime.screenRecordingDenied) {
-      _captureError = HostRuntime.captureFailure(_output) ?? _captureError;
+      _captureError = HostRuntime.captureFailure(_output, kms: kms) ?? _captureError;
     }
     if (_output.length > 8192) _output = _output.substring(_output.length - 8192);
   }
